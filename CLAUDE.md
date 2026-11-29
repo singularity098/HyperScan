@@ -176,9 +176,12 @@ ubuntu-24.04, glibc 2.39). `hyperscan install-desktop` writes a `.desktop` entry
 benchmarks, builds the binary, and publishes a `continuous` prerelease on every push to
 main. It uploads no Actions artifact (GitHub always zips those, wrapping the tar.gz in a zip). Tags `v*` create releases.
 
-Icon: `assets/hyperscan.svg` is the source ("Midnight Flatbed": a dark flatbed on a dark
-rounded tile, lid raised, two prints on the glass, a red-orange laser line `#ff4520` near the front edge, matching the red end
-of the UI accent gradient). It is
+Icon: `assets/hyperscan.svg` is the source ("Midnight Flatbed" v2: a dark flatbed on a dark
+rounded tile, lid raised with foam lines and hinge tabs, mm ruler ticks on the glass edge, two small
+landscape prints on the glass, a front panel with a progress slot, knobs, vents and a green LED, and a
+red-orange laser line `#ff4520` near the front edge, matching the red end of the UI accent gradient).
+`assets/icon-concepts/` holds the 30 alternative studies from the redesign (01 was chosen); they are
+not used by the app. It is
 deliberately static: KDE and most launchers cannot animate icons, so it is one chosen frame of an
 animated concept, with the laser at 80% of the way from hinge to front (the lid then barely shows
 the red cast, which keeps the outline clean at 16–22 px). It uses gradients and a Gaussian-blur
