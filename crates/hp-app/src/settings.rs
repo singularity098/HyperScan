@@ -56,6 +56,19 @@ pub struct Settings {
     pub magnifier: bool,
     /// Loupe magnification relative to the on-screen preview.
     pub loupe_zoom: f64,
+    /// The window's place (physical pixels; none on native Wayland) and size (logical
+    /// pixels) when last neither maximised nor minimised.
+    pub window: Option<WindowPlace>,
+    /// Whether the window was maximised when the app was closed.
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowPlace {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: f32,
+    pub height: f32,
 }
 
 impl Default for Settings {
@@ -93,6 +106,8 @@ impl Default for Settings {
             inset_mm: 0.4,
             magnifier: true,
             loupe_zoom: 4.0,
+            window: None,
+            maximized: false,
         }
     }
 }

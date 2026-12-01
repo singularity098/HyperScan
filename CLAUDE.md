@@ -59,7 +59,13 @@ up to 4800 dpi). Defaults are tuned for it.
   Minimise/maximise/close are `WindowButton`s at the right of the toolbar (close is red only on
   hover). `ResizeEdge` strips call `drag_resize_window`. This needs slint's `unstable-winit-030`
   feature. After a WM move or resize, `end_grab` sends Slint the release the WM swallowed;
-  without it, later clicks all go to the drag area.
+  without it, later clicks all go to the drag area. While maximised, an invisible `corner`
+  TouchArea extends the close button to the top-right screen pixel (it lights the button via
+  `WindowButton.hot`).
+- Window state (`src/window.rs`): place, size and maximised are saved in the settings at exit
+  and restored at start (a saved place on no screen is moved to the primary one). A Wayland
+  client cannot place its window, so on a Wayland desktop the app runs through XWayland like
+  Tabby and Chippy; `HYPERSCAN_WAYLAND=1` asks for native Wayland (no place restored then).
 - Sidebar padding (18 px) is set per row, not on the outer layout, so the `ScrollView` spans the
   panel and its scrollbar sits in the right gutter instead of over the controls.
 - The sidebar logo is the SVG (`assets/hyperscan.svg`), rasterised at its displayed size.

@@ -2,6 +2,7 @@
 
 mod editor;
 mod settings;
+mod window;
 mod worker;
 
 use editor::{CropBox, Editor, rotate_handle};
@@ -1256,6 +1257,8 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         return Ok(());
     }
+    let settings = Settings::load();
+    window::select_backend(&settings);
     let ui = MainWindow::new()?;
     let weak = ui.as_weak();
     let worker = Worker::spawn(move |ev| {
@@ -1284,7 +1287,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     let app = App {
         ui: weak,
-        settings: Settings::load(),
+        settings,
         worker,
         devices: Vec::new(),
         caps: Capabilities::default(),
@@ -1307,7 +1310,12 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     wire(&ui);
     let _accent = keep_accent(&ui);
+    window::restore(&ui);
     let r = ui.run();
+    with_app(|a| {
+        window::remember(&ui, &mut a.settings);
+        a.settings.save();
+    });
     APP.with(|a| *a.borrow_mut() = None);
     r
 }

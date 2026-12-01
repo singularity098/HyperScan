@@ -126,6 +126,12 @@ component ToolButton inherits Rectangle {
 component WindowButton inherits Rectangle {
     in property <int> kind;
     in property <string> label;
+    // Hovered or pressed through a hit area outside the button: the close button's reach
+    // into the screen corner while maximised.
+    in property <bool> hot;
+    in property <bool> held;
+    property <bool> hovered: ta.has-hover || root.hot;
+    property <bool> down: ta.pressed || root.held;
     callback clicked;
     width: 40px;
     height: 30px;
@@ -133,8 +139,8 @@ component WindowButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
-    background: !ta.has-hover ? transparent : root.kind == 3 ? (ta.pressed ? #e85a5a : Theme.danger) : (ta.pressed ? Theme.line : Theme.panel-2);
-    property <brush> ink: ta.has-hover ? (root.kind == 3 ? Theme.bg : Theme.text) : Theme.muted;
+    background: !root.hovered ? transparent : root.kind == 3 ? (root.down ? #e85a5a : Theme.danger) : (root.down ? Theme.line : Theme.panel-2);
+    property <brush> ink: root.hovered ? (root.kind == 3 ? Theme.bg : Theme.text) : Theme.muted;
     Path {
         width: 12px;
         height: 12px;
@@ -755,9 +761,21 @@ export component MainWindow inherits Window {
                         WindowButton {
                             kind: 3;
                             label: "Close";
+                            hot: corner.has-hover;
+                            held: corner.pressed;
                             clicked => { root.window-close(); }
                         }
                     }
+                }
+                // Maximised, the close button reaches into the screen's corner: the pointer
+                // thrown to the top-right pixel lands on it.
+                corner := TouchArea {
+                    x: parent.width - self.width;
+                    y: 0;
+                    width: 46px;
+                    height: parent.height;
+                    enabled: root.maximized;
+                    clicked => { root.window-close(); }
                 }
             }
 
