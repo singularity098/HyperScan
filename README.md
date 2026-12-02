@@ -4,21 +4,24 @@ A fast, dark-themed scanner app for Linux. HyperScan's main feature is **rapid p
 lay several prints on the flatbed, press one button, and get each photo cropped, straightened
 and saved as its own file.
 
-![HyperScan](docs/screenshot.png)
+![HyperScan: three photos found on a black sheet, ready to scan](docs/screenshot.webp)
 
 - **Automatic multi-photo splitting** in pure Rust. Edges are located to a fraction of a
   pixel and straightened with bicubic resampling.
 - **Live crop preview.** The preview scan shows exactly what will be cut out. You can drag
   boxes to move them, drag corners to resize, use the handle to rotate, or draw a new box.
-  Untouched boxes are re-fitted on the full-resolution scan for maximum precision.
+  A magnifier appears beside the pointer at box corners (or while `Shift` is held) for
+  precise placement. Untouched boxes are re-fitted on the full-resolution scan for maximum
+  precision.
 - **Only the needed area is scanned** at high resolution, which saves time.
-- **Colour correction and restoration:** Auto, Restore faded (per-channel recovery of
-  colour-shifted prints), Vivid and Monochrome.
+- **Colour correction:** Auto, Restore faded (per-channel recovery of colour-shifted
+  prints), Vivid and Monochrome, or none.
 - **Dust and scratch removal** (Light / Normal / Strong). Specks, hairs and scratches are
   found by their size, shape, colourlessness and crisp edges, then filled from the
   surrounding texture. Only defect pixels change.
 - **AI restoration on the CPU** (optional, ~410 MB download): colourise black-and-white
-  photos with DDColor, and fill large damage with LaMa. Both run in pure Rust (`rten`), so
+  (and sepia-toned) photos with DDColor, and fill large damage with LaMa (used together with
+  dust removal). Both run in pure Rust (`rten`), so
   no GPU is needed.
 - **Documents:** deskew, paper whitening, black & white, multi-page scanning through the
   document feeder, and **OCR** into searchable PDFs (pure-Rust `ocrs` engine, models
@@ -26,7 +29,9 @@ and saved as its own file.
 - **Formats:** JPEG, PNG, TIFF, JPEG XL (lossless), WebP (lossless), BMP and PDF. PNG, TIFF
   and JXL support 16-bit, and DPI metadata is written where the format supports it.
 - **Works with any SANE scanner.** The system's SANE library and drivers are loaded at
-  runtime.
+  runtime. Defaults are tuned for the Canon CanoScan LiDE 400.
+- **Remembers your setup:** all settings, plus the window's position, size and maximised
+  state, are restored at the next start.
 
 ## Install
 
@@ -43,7 +48,12 @@ hyperscan install-desktop   # optional: add it to the application menu
 ```
 
 Run `hyperscan` without arguments to open the app. It needs glibc 2.39 or newer
-(Ubuntu 24.04, Fedora 40, Debian 13 or later).
+(Ubuntu 24.04, Fedora 40, Debian 13 or later). The OCR models are built in. The AI models
+are not: when you turn on an AI option, the app offers a **Download** button (or run
+`hyperscan fetch-models ai`).
+
+On a Wayland desktop the app runs through XWayland, so it can restore its window position.
+Set `HYPERSCAN_WAYLAND=1` to run it as a native Wayland client instead.
 
 You need your distribution's SANE package (`sane`, `sane-backends` or `libsane1`). Check
 that your scanner shows up with `scanimage -L`.
@@ -54,9 +64,15 @@ that your scanner shows up with `scanimage -L`.
   reliable edge detection, especially for photos with white borders.
 - Leave a few millimetres between prints. HyperScan can split photos that touch, but gaps
   are more reliable.
+- Pick the background you used under **Background behind photos** (or leave it on
+  Auto-detect).
+- **Preview** scans the whole bed at 150 dpi (lower previews merge prints that sit close
+  together). **Scan photos** then scans only the area around the boxes at full resolution.
 - 600 dpi (the default) captures everything a typical print holds. Use 1200 dpi with 16-bit
   TIFF for archival masters or small prints you want to enlarge.
-- Keyboard shortcuts: `Del` removes the selected box, `r` and `R` rotate its output.
+- On the canvas: drag on empty space to add a box, `Del` or `Backspace` removes the selected
+  box, `r` / `R` rotate its output clockwise / anticlockwise, and holding `Shift` shows the
+  magnifier anywhere. The mouse wheel over the magnifier changes its zoom (2–16×).
 
 ## Command line
 
@@ -68,7 +84,12 @@ hyperscan restore old/*.jpg -o clean --dust normal --colorize  # restore photos
 hyperscan fetch-models ai                                      # AI models (~410 MB)
 hyperscan ocr page1.png page2.png --pdf doc.pdf                # OCR to searchable PDF
 hyperscan devices                                              # list scanners
+hyperscan install-desktop --remove                             # remove the menu entry
 ```
+
+`split` and `restore` also take `--dust off|light|normal|strong`, `--ai-fill`, `--colorize`,
+`--format jpg|png|tif|jxl|webp|bmp` and `--quality`. `split --overlay` writes an image of
+what it found, and `restore --show-defects` marks the defects it removed in red.
 
 ## Building
 
