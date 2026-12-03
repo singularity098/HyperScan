@@ -1,0 +1,252 @@
+// ScrollView and ListView: Slint's Fluent ones (same look and use), with
+// one change. Pressing the scrollbar's track beside the thumb jumps the
+// thumb to that spot (centred on the pointer) and goes on dragging it from
+// there, as scrollbars do on Linux desktops; Slint's own took the press as
+// a grab of the thumb wherever it was. The same file is in Chippy, Tabby,
+// Carlita, HyperScan, Renom and Yoink: keep them alike (Carlita's and
+// HyperScan's, on Slint 1.18, name the viewport content-*, as it does).
+//
+// The `ListView` name matters: Slint creates only the visible rows of a
+// `for` inside an element whose type is called ListView.
+
+import { Palette } from "std-widgets.slint";
+
+component ScrollViewButton inherits TouchArea {
+    in property <bool> horizontal;
+    // Which way the arrow points: false for up or left.
+    in property <bool> forward;
+
+    width: root.horizontal ? 6px : 8px;
+    height: root.horizontal ? 8px : 6px;
+
+    arrow := Path {
+        property <length> size: root.pressed ? 6px : 5px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.horizontal ? self.size * 0.6 : self.size;
+        height: root.horizontal ? self.size : self.size * 0.6;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        fill: root.has-hover ? (Palette.color-scheme == ColorScheme.dark ? #FFFFFFC9 : #00000099) : Palette.border;
+        commands: root.horizontal
+            ? (root.forward ? "M 0 0 L 10 5 L 0 10 Z" : "M 10 0 L 0 5 L 10 10 Z")
+            : (root.forward ? "M 0 0 L 10 0 L 5 10 Z" : "M 0 10 L 10 10 L 5 0 Z");
+        accessible-role: none;
+
+        animate fill { duration: 150ms; }
+        animate size { duration: 150ms; easing: ease-out; }
+    }
+}
+
+component ScrollBar inherits Rectangle {
+    in-out property <bool> horizontal;
+    in-out property <length> maximum;
+    in-out property <length> page-size;
+    in-out property <length> value;
+    in property <ScrollBarPolicy> policy: ScrollBarPolicy.as-needed;
+    in property <bool> enabled;
+
+    callback scrolled();
+
+    property <length> offset: 16px;
+    property <length> size: 2px;
+    property <length> track-size: root.horizontal ? root.width - 2 * root.offset : root.height - 2 * offset;
+    property <length> step-size: 10px;
+
+    border-width: 1px;
+    border-radius: 7px;
+    visible: (self.policy == ScrollBarPolicy.always-on) || (self.policy == ScrollBarPolicy.as-needed && self.maximum > 0);
+    clip: true;
+
+    states [
+        hover when touch-area.has-hover || touch-area.pressed || down-scroll-button.has-hover || up-scroll-button.has-hover : {
+            root.background: Palette.alternate-background;
+            root.size: 6px;
+            up-scroll-button.opacity: 1;
+            down-scroll-button.opacity: 1;
+        }
+    ]
+
+    animate size { duration: 150ms; easing: ease-out; }
+
+    thumb := Rectangle {
+        width: !root.horizontal ? root.size : root.maximum <= 0phx ? 0phx : max(min(16px, root.width), root.track-size * root.page-size / (root.maximum + root.page-size));
+        height: root.horizontal ? root.size : root.maximum <= 0phx ? 0phx : max(min(16px, root.height), root.track-size * (root.page-size / (root.maximum + root.page-size)));
+        x: !root.horizontal ? parent.width - 4px - self.width : root.offset + (root.track-size - thumb.width) * (-root.value / root.maximum);
+        y: root.horizontal ? parent.height - 4px - self.height : root.offset + (root.track-size - thumb.height) * (-root.value / root.maximum);
+        border-radius: (root.horizontal ? self.height : self.width) / 2;
+        background: Palette.border;
+
+        animate width, height { duration: 150ms; easing: ease-out; }
+    }
+
+    touch-area := TouchArea {
+        property <length> pressed-value;
+        property <length> saved-maximum;
+        property <length> saved-x;
+        property <length> saved-y;
+
+        width: parent.width;
+        height: parent.height;
+
+        function update-saved-values() {
+            self.pressed-value = -root.value;
+            self.saved-maximum = root.maximum;
+            self.saved-y = self.mouse-y;
+            self.saved-x = self.mouse-x;
+        }
+
+        // Moves the thumb so its middle is under the pointer, if the press
+        // is on the track beside it.
+        function jump-to-pointer() {
+            if (!root.enabled || root.maximum <= 0px) {
+                return;
+            }
+            if (root.horizontal) {
+                if (self.mouse-x >= thumb.x && self.mouse-x <= thumb.x + thumb.width) {
+                    return;
+                }
+                root.value = -max(0px, min(root.maximum, (self.mouse-x - thumb.width / 2 - root.offset) * root.maximum / max(1px, root.track-size - thumb.width)));
+            } else {
+                if (self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height) {
+                    return;
+                }
+                root.value = -max(0px, min(root.maximum, (self.mouse-y - thumb.height / 2 - root.offset) * root.maximum / max(1px, root.track-size - thumb.height)));
+            }
+            root.scrolled();
+        }
+
+        pointer-event(event) => {
+            if ((event.button == PointerEventButton.left || event.button == PointerEventButton.middle) && event.kind == PointerEventKind.down) {
+                self.jump-to-pointer();
+                self.update-saved-values();
+            }
+        }
+
+        moved => {
+            if (self.enabled && self.pressed) {
+                // Update reference points when the size of the viewport changes to
+                // avoid 'jumping' during scrolling.
+                // This happens when height estimate of a ListView changes, after
+                // new items are loaded.
+                if (self.saved-maximum != root.maximum) {
+                    self.update-saved-values();
+                }
+
+                root.value = -max(0px, min(root.maximum, self.pressed-value + (
+                    root.horizontal ? (touch-area.mouse-x - touch-area.saved-x) * (root.maximum / (root.track-size - thumb.width))
+                               : (touch-area.mouse-y - touch-area.saved-y) * (root.maximum / (root.track-size - thumb.height))
+                )));
+                root.scrolled();
+            }
+        }
+
+        scroll-event(event) => {
+            if (root.horizontal && event.delta-x != 0) {
+                root.value = max(-root.maximum, min(0px, root.value + event.delta-x));
+                return accept;
+            } else if (!root.horizontal && event.delta-y != 0) {
+                root.value = max(-root.maximum, min(0px, root.value + event.delta-y));
+                return accept;
+            }
+            reject
+        }
+    }
+
+    up-scroll-button := ScrollViewButton {
+        opacity: 0;
+        x: !root.horizontal ? (parent.width - self.width) / 2 : 4px;
+        y: root.horizontal ? (parent.height - self.height) / 2 : 4px;
+        horizontal: root.horizontal;
+        forward: false;
+
+        clicked => {
+            root.value = min(0px, root.value + root.step-size);
+        }
+    }
+
+    down-scroll-button := ScrollViewButton {
+        opacity: 0;
+        x: !root.horizontal ? (parent.width - self.width) / 2 : root.width - self.width - 4px;
+        y: root.horizontal ? (parent.height - self.height) / 2 : root.height - self.height - 4px;
+        horizontal: root.horizontal;
+        forward: true;
+
+        clicked => {
+            root.value = max(-root.maximum, root.value - root.step-size);
+        }
+    }
+}
+
+export component ScrollView {
+    in property <bool> enabled: true;
+    out property <length> visible-width <=> flickable.width;
+    out property <length> visible-height <=> flickable.height;
+    in-out property <length> content-width <=> flickable.content-width;
+    in-out property <length> content-height <=> flickable.content-height;
+    in-out property <length> content-x <=> flickable.content-x;
+    in-out property <length> content-y <=> flickable.content-y;
+    // The names before Slint 1.16.
+    in-out property <length> viewport-width <=> root.content-width;
+    in-out property <length> viewport-height <=> root.content-height;
+    in-out property <length> viewport-x <=> root.content-x;
+    in-out property <length> viewport-y <=> root.content-y;
+    in property <ScrollBarPolicy> vertical-scrollbar-policy <=> vertical-bar.policy;
+    in property <ScrollBarPolicy> horizontal-scrollbar-policy <=> horizontal-bar.policy;
+    in property <bool> mouse-drag-pan-enabled <=> flickable.mouse-drag-pan-enabled;
+    in-out property <bool> has-focus;
+
+    callback scrolled <=> flickable.flicked;
+
+    min-height: 50px;
+    min-width: 50px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    preferred-height: 100%;
+    preferred-width: 100%;
+
+    flickable := Flickable {
+        mouse-drag-pan-enabled: false;
+        content-y <=> vertical-bar.value;
+        content-x <=> horizontal-bar.value;
+        width: parent.width;
+        height: parent.height;
+
+        @children
+    }
+
+    vertical-bar := ScrollBar {
+        enabled: root.enabled;
+        width: 14px;
+        x: flickable.width + flickable.x - self.width;
+        y: flickable.y;
+        height: horizontal-bar.visible ? parent.height - horizontal-bar.height : parent.height;
+        horizontal: false;
+        maximum: flickable.content-height - flickable.height;
+        page-size: flickable.height;
+
+        scrolled => {
+            root.scrolled()
+        }
+    }
+
+    horizontal-bar := ScrollBar {
+        enabled: root.enabled;
+        width: vertical-bar.visible ? parent.width - vertical-bar.width : parent.width;
+        height: 14px;
+        y: flickable.height + flickable.y - self.height;
+        x: flickable.x;
+        horizontal: true;
+        maximum: flickable.content-width - flickable.width;
+        page-size: flickable.width;
+
+        scrolled => {
+            root.scrolled()
+        }
+    }
+}
+
+export component ListView inherits ScrollView {
+    @children
+    accessible-role: list;
+}
