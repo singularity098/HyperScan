@@ -296,6 +296,94 @@ component Loupe inherits Rectangle {
     }
 }
 
+// Lunar Magma's logo, who makes HyperScan, painted in the app's highlight: white layers
+// (assets/lunar-magma), each coloured here.
+component LunarMagmaLogo inherits Rectangle {
+    width: 230px;
+    height: self.width * 139.7 / 332.6;
+    accessible-role: image;
+    accessible-label: "Lunar Magma";
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("../../../assets/lunar-magma/moon.svg");
+        colorize: @linear-gradient(180deg, #ffa21e 0%, #ff6a1c 55%, #ff3d1f 100%);
+    }
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("../../../assets/lunar-magma/lunar.svg");
+        colorize: Theme.text;
+    }
+    // (The word starts at 43 % of the picture's width.)
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("../../../assets/lunar-magma/magma.svg");
+        colorize: @linear-gradient(90deg, #ffa21e 43%, #ff6a1c 72%, #ff3d1f 100%);
+    }
+}
+
+component AboutDialog inherits Rectangle {
+    in property <string> version;
+    callback open-page();
+    callback close();
+    background: #000000a0;
+    TouchArea { clicked => { root.close(); } }
+    about-keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape || e.text == Key.Return) { root.close(); }
+            accept
+        }
+    }
+    Rectangle {
+        width: 420px;
+        height: card.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.panel;
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #000000c0;
+        // Clicks on the card stay on it.
+        TouchArea { }
+        card := VerticalLayout {
+            padding: 26px;
+            spacing: 8px;
+            HorizontalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../../../assets/hyperscan.svg");
+                    width: 84px;
+                    height: 84px;
+                }
+            }
+            Text { text: "HyperScan"; color: Theme.text; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+            Text { text: "Version " + root.version; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+            Text { text: "Scan, split and restore photos and documents."; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
+            Rectangle { height: 6px; }
+            Rectangle { height: 1px; background: Theme.line; }
+            Rectangle { height: 6px; }
+            Text { text: "Free software by"; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+            HorizontalLayout {
+                alignment: center;
+                LunarMagmaLogo { }
+            }
+            Rectangle { height: 6px; }
+            Text { text: "Under the MIT license. Made with Slint."; color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+            Rectangle { height: 4px; }
+            HorizontalLayout {
+                spacing: 10px;
+                BigButton { horizontal-stretch: 1; text: "On GitHub"; clicked => { root.open-page(); } }
+                BigButton { horizontal-stretch: 1; text: "Close"; clicked => { root.close(); } }
+            }
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     title: "HyperScan";
     // The app draws its own frame (title-bar buttons in the toolbar, drag areas, resize edges).
@@ -390,6 +478,11 @@ export component MainWindow inherits Window {
     callback result-delete(int);
     callback download-models();
     callback download-ai-models();
+
+    // ---- About ---------------------------------------------------------------------------
+    in property <string> version;
+    property <bool> about-shown;
+    callback open-page();
 
     HorizontalLayout {
         // =================================== Sidebar ======================================
@@ -662,6 +755,10 @@ export component MainWindow inherits Window {
                                 text <=> root.name-pattern;
                                 edited => { root.settings-changed(); }
                             }
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            ToolButton { text: "About HyperScan"; clicked => { root.about-shown = true; } }
                         }
                     }
                 }
@@ -1072,6 +1169,15 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+        }
+    }
+
+    if root.about-shown : AboutDialog {
+        version: root.version;
+        open-page => { root.open-page(); }
+        close => {
+            root.about-shown = false;
+            focus.focus();
         }
     }
 

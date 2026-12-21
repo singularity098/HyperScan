@@ -101,8 +101,21 @@ HYPERSCAN_MOCK=1 cargo run --release -p hp-app   # run with demo scanners, no ha
 
 ## License
 
-GPL-3.0-or-later. The optional AI models are downloaded separately and are Apache-2.0:
+[MIT](LICENSE). Slint is used under its Royalty-free license. The optional AI models are downloaded separately and are Apache-2.0:
 [LaMa](https://github.com/advimman/lama) (ONNX export by
 [Carve](https://huggingface.co/Carve/LaMa-ONNX)) and
 [DDColor](https://github.com/piddnad/DDColor) (ONNX export by
 [Qualcomm AI Hub](https://huggingface.co/qualcomm/DDColor)).
+
+<a href="https://slint.dev"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-dark.svg">
+  <img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg" alt="Made with Slint" width="130">
+</picture></a>
+
+<p align="center">
+  <sub>HyperScan is free software by</sub><br><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/lunar-magma/lunar-magma-dark.svg">
+    <img src="assets/lunar-magma/lunar-magma-light.svg" alt="Lunar Magma" width="200">
+  </picture>
+</p>

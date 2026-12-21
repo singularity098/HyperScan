@@ -1114,6 +1114,8 @@ fn wire(ui: &MainWindow) {
             }
         });
     });
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
+    ui.on_open_page(|| open_path(Path::new("https://github.com/singularity098/HyperScan")));
     ui.on_open_output(|| {
         with_app(|a| {
             let _ = std::fs::create_dir_all(&a.settings.output_dir);

@@ -1,6 +1,6 @@
 # HyperScan — notes for Claude
 
-Desktop scanner app for Linux, written in Rust with a Slint UI. GPL-3.0-or-later.
+Desktop scanner app for Linux, written in Rust with a Slint UI. MIT.
 Owner's scanner: **Canon CanoScan LiDE 400** (SANE `pixma` backend, A4 bed 216×297 mm,
 up to 4800 dpi). Defaults are tuned for it.
 
@@ -205,3 +205,8 @@ Wordmark: "HyperScan" semibold with the tagline "SCAN · SPLIT · RESTORE" lette
 - Automatic photo orientation (faces/horizon) to set `quarter_turns`.
 - Scanner hardware buttons (SANE sensor options) to trigger scans.
 - EXIF date-taken / description editing for archives.
+
+## Lunar Magma, About and the license
+
+- Lunar Magma is the name the owner publishes this software under (owner, 2026-12-21). The About dialog (`AboutDialog` in `ui/app.slint`, opened at the end of the sidebar) shows its logo: three white layers in `assets/lunar-magma/` that `LunarMagmaLogo` colours with the highlight's gradient; the README uses the two SVGs beside them.
+- HyperScan is MIT. It uses Slint under its Royalty-free license, which asks for attribution: keep the "Made with Slint" badge in the README and the line in the About dialog.
