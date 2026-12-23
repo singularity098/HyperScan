@@ -2,7 +2,7 @@
 //! resampling. Works on 8- and 16-bit RGB/grey images without losing bit depth.
 
 use crate::detect::ScanGeometry;
-use crate::geom::RotatedRect;
+use crate::geom::{Point, RotatedRect, clip_convex, polygon_area};
 use image::{DynamicImage, ImageBuffer, Luma, Pixel, Primitive, Rgb};
 use rayon::prelude::*;
 
@@ -78,6 +78,49 @@ fn num_from_f32<T: Primitive>(v: f32) -> T {
     num_traits::NumCast::from(v).unwrap_or(T::DEFAULT_MIN_VALUE)
 }
 
+/// Not rotated, up to rounding noise.
+fn is_straight(r: &RotatedRect) -> bool {
+    r.angle.abs() < 1e-6
+}
+
+/// Move the edges of an unrotated rect (in pixels) to pixel boundaries. The crop is then an
+/// exact copy; at a fractional offset, resampling would soften it for nothing.
+fn snap_to_pixels(r: RotatedRect) -> RotatedRect {
+    if !is_straight(&r) {
+        return r;
+    }
+    let edges = |c: f64, size: f64| {
+        let a = (c - size / 2.0).round();
+        (a, (c + size / 2.0).round().max(a + 1.0))
+    };
+    let (x0, x1) = edges(r.cx, r.w);
+    let (y0, y1) = edges(r.cy, r.h);
+    RotatedRect::new((x0 + x1) / 2.0, (y0 + y1) / 2.0, x1 - x0, y1 - y0, 0.0)
+}
+
+/// Limit `rect` (bed mm) to the image. Unrotated rects are cut off at its edges; rotated ones
+/// are kept whole, since cutting them would change their shape. `None` if less than a pixel of
+/// the rect is on the image.
+pub fn clip_to_image(
+    img: &DynamicImage,
+    geo: ScanGeometry,
+    rect: &RotatedRect,
+) -> Option<RotatedRect> {
+    let r = geo.mm_to_px(rect);
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    let bounds = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| Point::new(x, y));
+    if polygon_area(&clip_convex(&r.corners(), &bounds)) < 1.0 {
+        return None;
+    }
+    if !is_straight(&r) {
+        return Some(*rect);
+    }
+    let (x0, x1) = ((r.cx - r.w / 2.0).max(0.0), (r.cx + r.w / 2.0).min(w));
+    let (y0, y1) = ((r.cy - r.h / 2.0).max(0.0), (r.cy + r.h / 2.0).min(h));
+    let cut = RotatedRect::new((x0 + x1) / 2.0, (y0 + y1) / 2.0, x1 - x0, y1 - y0, 0.0);
+    Some(geo.px_to_mm(&cut))
+}
+
 /// Extract `rect` (bed mm) from `img`, straightened, at the image's native resolution.
 /// `inset_mm` trims each edge (positive) to avoid slivers of background.
 pub fn extract(
@@ -86,7 +129,7 @@ pub fn extract(
     rect: &RotatedRect,
     inset_mm: f64,
 ) -> DynamicImage {
-    let r = geo.mm_to_px(&rect.inset(inset_mm));
+    let r = snap_to_pixels(geo.mm_to_px(&rect.inset(inset_mm)));
     let out_w = r.w.round().max(1.0) as u32;
     let out_h = r.h.round().max(1.0) as u32;
     match img {
@@ -136,6 +179,35 @@ mod tests {
         assert_eq!(out.dimensions(), (20, 10));
         assert_eq!(out.get_pixel(0, 0), img.get_pixel(20, 20));
         assert_eq!(out.get_pixel(19, 9), img.get_pixel(39, 29));
+    }
+
+    #[test]
+    fn unrotated_crop_copies_pixels_at_any_offset() {
+        // Alternating pixels: any resampling would blur them.
+        let img = DynamicImage::ImageLuma8(ImageBuffer::from_fn(200, 200, |x, y| {
+            Luma([if (x + y) % 2 == 0 { 0u8 } else { 255 }])
+        }));
+        let geo = ScanGeometry::new(342.1);
+        for k in 0..20 {
+            let d = k as f64 * 0.013;
+            let r = RotatedRect::new(7.0 + d, 7.0 - d, 5.0 + d, 4.0, 0.0);
+            let out = extract(&img, geo, &r, 0.0).to_luma8();
+            assert!(out.pixels().all(|p| p[0] == 0 || p[0] == 255));
+        }
+    }
+
+    #[test]
+    fn clipping_to_the_image() {
+        let img = DynamicImage::new_luma8(100, 80);
+        let geo = ScanGeometry::new(25.4); // 1 px = 1 mm
+        let clip = |r| clip_to_image(&img, geo, &r);
+        let over = clip(RotatedRect::new(0.0, 0.0, 40.0, 20.0, 0.0)).unwrap();
+        assert!((over.w - 20.0).abs() < 1e-9 && (over.h - 10.0).abs() < 1e-9);
+        assert!((over.cx - 10.0).abs() < 1e-9 && (over.cy - 5.0).abs() < 1e-9);
+        assert!(clip(RotatedRect::new(-30.0, 40.0, 20.0, 20.0, 0.0)).is_none());
+        assert!(clip(RotatedRect::new(130.0, 40.0, 20.0, 20.0, 10.0)).is_none());
+        let tilted = RotatedRect::new(50.0, 40.0, 100.0, 80.0, 5.0);
+        assert_eq!(clip(tilted), Some(tilted));
     }
 
     #[test]

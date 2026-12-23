@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use hp_core::color::ColorPreset;
 use hp_core::eval::Evaluator;
 use hp_core::export::{ExportOptions, ImageFormat};
+use hp_core::open::file_dpi;
 use hp_core::pipeline::{
     Naming, PhotoOutput, PhotoRegion, Stamp, enhance_photo, extract_photos_with, save_all,
 };
@@ -215,29 +216,6 @@ fn stamp() -> Stamp {
     }
 }
 
-/// Read DPI from PNG pHYs / JPEG JFIF density, if present.
-fn file_dpi(path: &Path) -> Option<f64> {
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.starts_with(b"\x89PNG") {
-        let pos = bytes.windows(4).position(|w| w == b"pHYs")?;
-        let d = &bytes[pos + 4..pos + 13];
-        let ppu = u32::from_be_bytes([d[0], d[1], d[2], d[3]]) as f64;
-        return (d[8] == 1 && ppu > 0.0).then_some(ppu * 0.0254);
-    }
-    if bytes.starts_with(&[0xFF, 0xD8]) {
-        let pos = bytes.windows(5).position(|w| w == b"JFIF\0")?;
-        let d = &bytes[pos + 5..pos + 12];
-        let unit = d[2];
-        let x = u16::from_be_bytes([d[3], d[4]]) as f64;
-        return match unit {
-            1 if x > 1.0 => Some(x),
-            2 if x > 1.0 => Some(x * 2.54),
-            _ => None,
-        };
-    }
-    None
-}
-
 /// Quote a path for a desktop entry's `Exec` key.
 fn desktop_exec_arg(path: &Path) -> String {
     let s = path.to_string_lossy();
@@ -416,6 +394,7 @@ where
                     .map(|d| PhotoRegion {
                         rect: d.rect,
                         quarter_turns: 0,
+                        exact: false,
                     })
                     .collect();
                 let photos = extract_photos_with(&img, geo, &regions, &output, Some(&enhancer));
@@ -595,7 +574,7 @@ where
                     t.elapsed().as_secs_f64()
                 );
                 print!("{}", page.text);
-                pages.push((img, page.words));
+                pages.push((img, page.words, dpi));
             }
             if let Some(pdf) = pdf {
                 let bytes = hp_core::export::pdf_document(

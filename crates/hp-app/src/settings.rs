@@ -46,6 +46,8 @@ pub struct Settings {
     pub doc_mode: DocColorMode,
     pub ocr: bool,
     pub output_dir: PathBuf,
+    /// Folder of the last opened image, where the file dialog starts.
+    pub open_dir: PathBuf,
     pub photo_format: ImageFormat,
     pub doc_format: ImageFormat,
     pub jpeg_quality: u8,
@@ -98,6 +100,7 @@ impl Default for Settings {
             doc_mode: DocColorMode::Color,
             ocr: true,
             output_dir: pictures.join("HyperScan"),
+            open_dir: pictures,
             photo_format: ImageFormat::Jpeg,
             doc_format: ImageFormat::Pdf,
             jpeg_quality: 95,

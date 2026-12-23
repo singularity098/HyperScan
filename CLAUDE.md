@@ -24,7 +24,7 @@ up to 4800 dpi). Defaults are tuned for it.
 ## Layout
 | Crate | Purpose |
 |---|---|
-| `crates/hp-core` | All image processing, no GUI or scanner deps. `detect` (photo splitter), `crop` (rotated extraction, keeps 8/16-bit), `color` (presets, `is_monochrome`), `restore` (dust & scratch removal), `document` (deskew/whiten/Sauvola), `export` (all formats), `pdf` (minimal writer + invisible OCR text layer), `pipeline` (shared extract/enhance/name/save, `Enhancer` hook for neural steps), `synth` (synthetic scenes with ground truth), `synth_dust` (synthetic dusty prints + scoring), `eval` (scoring), `geom`, `raster`. |
+| `crates/hp-core` | All image processing, no GUI or scanner deps. `detect` (photo splitter), `crop` (rotated extraction, keeps 8/16-bit), `color` (presets, `is_monochrome`), `restore` (dust & scratch removal), `document` (deskew/whiten/Sauvola), `export` (all formats), `pdf` (minimal writer + invisible OCR text layer), `pipeline` (shared extract/enhance/name/save, `Enhancer` hook for neural steps), `synth` (synthetic scenes with ground truth), `synth_dust` (synthetic dusty prints + scoring), `eval` (scoring), `open` (image files as input: EXIF orientation, transparency, dpi), `geom`, `raster`. |
 | `crates/hp-scan` | `Backend`/`Device` traits; `sane` (FFI via libloading), `mock` (demo scanners `mock:photos`, `mock:documents`). |
 | `crates/hp-ocr` | `ocrs`/`rten` wrapper, model lookup (`$HYPERSCAN_MODELS`, `<exe>/../share/hyperscan/models`, XDG data dir, then models embedded at build time when `HYPERSCAN_BUNDLE_OCR=<dir>` is set; see `build.rs`) and download. |
 | `crates/hp-ml` | CPU neural models via `rten`: `inpaint` (LaMa, 512² windows), `colorize` (DDColor), `models` (registry, download with SHA-256 check, streaming zip extraction), `MlEnhancer` (implements `pipeline::Enhancer`). |
@@ -40,6 +40,13 @@ up to 4800 dpi). Defaults are tuned for it.
   scan finds several photos inside one untouched box, the box is split into them.
 - `RotatedRect` angles are in degrees, clockwise on screen (y points down), and
   normalised to (-45, 45].
+- Opened image files (`Preview.file` in `main.rs`): the file takes the preview scan's place, and
+  Save cuts the crops from its full-resolution pixels (`process_file`), no scan involved.
+  `OpenedImage::geometry` gives it a mm scale: the file's dpi if that makes it at most 450 mm
+  long, else as if it were A4 (cameras write a meaningless 72 dpi). Hand-edited boxes are cut
+  exactly (`PhotoRegion.exact`, no inset), unrotated ones without resampling
+  (`crop::snap_to_pixels`). The splitter never runs by itself on opened files, because it finds
+  photos that are not there in ordinary pictures; "Detect photos" runs it.
 - Debug builds compile dependencies with opt-level 3 so image code stays usable.
 - Corner magnifier: the canvas shows a loupe (`Loupe` in `app.slint`) beside the pointer when it
   is on a box corner, while dragging a corner or drawing a box (`Editor::is_placing_point`), or
@@ -202,6 +209,7 @@ Wordmark: "HyperScan" semibold with the tagline "SCAN · SPLIT · RESTORE" lette
 - A manual repair brush in the GUI (paint damage, fill with LaMa); a glass-dust map from a
   blank-bed scan (dust on the glass sits at fixed bed positions).
 - Larger DDColor variant (needs our own ONNX export; the hosted one is the tiny 256² model).
+- Opened images: keep EXIF and ICC profiles in the crops, drag and drop, canvas zoom.
 - Automatic photo orientation (faces/horizon) to set `quarter_turns`.
 - Scanner hardware buttons (SANE sensor options) to trigger scans.
 - EXIF date-taken / description editing for archives.

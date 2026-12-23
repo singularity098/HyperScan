@@ -282,7 +282,7 @@ pub fn encode(img: &DynamicImage, opts: &ExportOptions) -> Result<Vec<u8>, Expor
         ImageFormat::JpegXl => encode_jxl(img),
         ImageFormat::WebP => encode_with_image(img, image::ImageFormat::WebP),
         ImageFormat::Bmp => encode_with_image(img, image::ImageFormat::Bmp),
-        ImageFormat::Pdf => pdf_document(&[(img.clone(), Vec::new())], opts, "Scan"),
+        ImageFormat::Pdf => pdf_document(&[(img.clone(), Vec::new(), opts.dpi)], opts, "Scan"),
     }
 }
 
@@ -313,14 +313,15 @@ fn is_bilevel(img: &DynamicImage) -> bool {
     }
 }
 
-/// Build a multi-page PDF. Each page may carry OCR words (pixel coordinates).
+/// Build a multi-page PDF. Each page has its own resolution, which sets its paper size
+/// (`opts.dpi` is not used), and may carry OCR words (pixel coordinates).
 pub fn pdf_document(
-    pages: &[(DynamicImage, Vec<TextWord>)],
+    pages: &[(DynamicImage, Vec<TextWord>, f64)],
     opts: &ExportOptions,
     title: &str,
 ) -> Result<Vec<u8>, ExportError> {
     let mut out = Vec::new();
-    for (img, words) in pages {
+    for (img, words, dpi) in pages {
         let image = if is_bilevel(img) {
             let g = img.to_luma8();
             let (w, h) = g.dimensions();
@@ -338,7 +339,7 @@ pub fn pdf_document(
             }
         } else {
             PageImage::Jpeg {
-                data: encode_jpeg(img, opts.jpeg_quality, opts.dpi)?,
+                data: encode_jpeg(img, opts.jpeg_quality, *dpi)?,
                 width: img.width(),
                 height: img.height(),
                 gray: is_gray(img),
@@ -346,7 +347,7 @@ pub fn pdf_document(
         };
         out.push(Page {
             image,
-            dpi: opts.dpi,
+            dpi: *dpi,
             words: words.clone(),
         });
     }

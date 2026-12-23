@@ -9,12 +9,16 @@ use editor::{CropBox, Editor, rotate_handle};
 use hp_core::color::ColorPreset;
 use hp_core::document::{DocColorMode, DocParams};
 use hp_core::export::{ExportOptions, ImageFormat};
+use hp_core::open::{EXTENSIONS, open_image};
 use hp_core::pdf::TextWord;
 use hp_core::pipeline::{
     Enhancer, Naming, PhotoOutput, PhotoRegion, Stamp, extract_photos_with, save_all,
 };
 use hp_core::restore::DustLevel;
-use hp_core::{BackgroundHint, DetectParams, Point, RotatedRect, ScanGeometry, detect_photos};
+use hp_core::{
+    BackgroundHint, DetectParams, DetectReport, Point, RotatedRect, ScanGeometry, crop,
+    detect_photos,
+};
 use hp_scan::{Capabilities, ColorMode, DeviceInfo, ScanResult, ScanSettings, is_feeder_source};
 use image::DynamicImage;
 use settings::{Mode, PhotoColor, Settings};
@@ -40,17 +44,37 @@ const PHOTO_COLORS: [(&str, PhotoColor); 2] = [
 ];
 /// Margin added around the photos when scanning only part of the bed (mm).
 const AREA_MARGIN_MM: f64 = 4.0;
+/// Distance of the rotation handle from its box on a scanner bed (mm).
+const HANDLE_OFFSET_MM: f64 = 8.0;
+/// Longest side of the image shown on the canvas.
+const DISPLAY_MAX: u32 = 1800;
 
+/// What the canvas shows: a preview scan, or an image file opened in its place.
 struct Preview {
-    image: DynamicImage,
+    image: Arc<DynamicImage>,
     geo: ScanGeometry,
-    /// Displayed preview pixels per preview-scan pixel.
+    /// `image` reduced for display, and displayed pixels per image pixel.
+    display: SharedPixelBuffer<Rgb8Pixel>,
     display_scale: f64,
+    /// Set for an opened file: its crops are cut from `image` itself, without scanning.
+    file: Option<OpenFile>,
 }
+
+#[derive(Clone)]
+struct OpenFile {
+    /// File name without extension, the `{name}` of its crops.
+    stem: String,
+    /// Resolution stored in the file, passed on to its crops.
+    dpi: Option<f64>,
+}
+
+/// A cleaned-up page waiting for the PDF: image, OCR words, dpi.
+type PdfPage = (DynamicImage, Vec<TextWord>, f64);
 
 struct ResultEntry {
     path: PathBuf,
     thumb: SharedPixelBuffer<Rgb8Pixel>,
+    dpi: f64,
 }
 
 struct App {
@@ -62,7 +86,7 @@ struct App {
     preview: Option<Preview>,
     editor: Editor,
     results: Vec<ResultEntry>,
-    pages: Vec<(DynamicImage, Vec<TextWord>, f64)>,
+    pages: Vec<PdfPage>,
     ocr: Option<Arc<hp_ocr::Ocr>>,
     ml: Option<Arc<hp_ml::MlEnhancer>>,
     busy: bool,
@@ -318,10 +342,11 @@ impl App {
     }
 
     fn update_hint(&self) {
-        let hint = match (self.mode(), self.preview.is_some()) {
-            (_, false) => "",
-            (Mode::Photos, true) => "Drag to add · R rotates output · Del removes",
-            (Mode::Documents, true) => "Drag to limit the scan area",
+        let hint = match (self.mode(), &self.preview) {
+            (_, None) => "",
+            (Mode::Photos, Some(_)) => "Drag to add · R rotates output · Del removes",
+            (Mode::Documents, Some(p)) if p.file.is_some() => "Drag to crop the page",
+            (Mode::Documents, Some(_)) => "Drag to limit the scan area",
         };
         self.ui().set_hint(hint.into());
     }
@@ -399,8 +424,44 @@ impl App {
             .unwrap_or(1.0)
     }
 
+    /// Distance of the rotation handle from its box (mm). An opened image can have any
+    /// physical size, so there it is the same share of the image as on an A4 bed.
+    fn handle_offset(&self) -> f64 {
+        match &self.preview {
+            Some(pv) if pv.file.is_some() => {
+                let side = pv.image.width().max(pv.image.height()) as f64;
+                HANDLE_OFFSET_MM / 297.0 * side / pv.geo.px_per_mm()
+            }
+            _ => HANDLE_OFFSET_MM,
+        }
+    }
+
+    fn opened_file(&self) -> Option<&OpenFile> {
+        self.preview.as_ref()?.file.as_ref()
+    }
+
+    /// Show `self.preview` (or the empty bed) on the canvas.
+    fn push_preview(&self) {
+        let ui = self.ui();
+        ui.set_file_open(self.opened_file().is_some());
+        match &self.preview {
+            Some(pv) => {
+                ui.set_preview_width(pv.display.width() as f32);
+                ui.set_preview_height(pv.display.height() as f32);
+                ui.set_preview(Image::from_rgb8(pv.display.clone()));
+            }
+            None => {
+                ui.set_preview_width(0.0);
+                ui.set_preview(Image::default());
+            }
+        }
+        self.push_boxes();
+        self.update_hint();
+    }
+
     fn push_boxes(&self) {
         let ui = self.ui();
+        let handle_offset = self.handle_offset();
         let doc = self.mode() == Mode::Documents;
         let items: Vec<CropBoxUi> = self
             .editor
@@ -409,7 +470,7 @@ impl App {
             .enumerate()
             .map(|(i, b)| {
                 let c = b.rect.corners().map(|p| self.mm_to_display(p));
-                let h = self.mm_to_display(rotate_handle(&b.rect, 8.0));
+                let h = self.mm_to_display(rotate_handle(&b.rect, handle_offset));
                 // Edge that ends up on top of the output after quarter turns:
                 // 0 → top (c0-c1), 1 → left (c3-c0), 2 → bottom (c2-c3), 3 → right (c1-c2).
                 let (a, z) = match b.quarter_turns.rem_euclid(4) {
@@ -448,13 +509,33 @@ impl App {
         ui.set_has_selection(self.editor.selected.is_some());
     }
 
-    fn detect_on_preview(&mut self) {
-        let Some(pv) = &self.preview else { return };
-        let params = DetectParams {
+    fn detect_params(&self) -> DetectParams {
+        DetectParams {
             background: self.settings.background,
             ..Default::default()
-        };
-        let rep = detect_photos(&pv.image, pv.geo, &params);
+        }
+    }
+
+    fn detect_on_preview(&mut self) {
+        let Some(pv) = &self.preview else { return };
+        let (image, geo, params) = (pv.image.clone(), pv.geo, self.detect_params());
+        if pv.file.is_none() {
+            self.on_detected(detect_photos(&image, geo, &params));
+            return;
+        }
+        // Preview scans are small; an opened file can take a while.
+        self.set_busy(true);
+        self.set_status("Finding photos…");
+        std::thread::spawn(move || {
+            let rep = detect_photos(&image, geo, &params);
+            post(move |app| {
+                app.set_busy(false);
+                app.on_detected(rep);
+            });
+        });
+    }
+
+    fn on_detected(&mut self, rep: DetectReport) {
         let n = rep.photos.len();
         self.editor
             .set_detections(rep.photos.into_iter().map(|d| (d.rect, d.confidence)));
@@ -465,6 +546,73 @@ impl App {
             1 => format!("Found 1 photo ({bg} background)"),
             n => format!("Found {n} photos ({bg} background)"),
         });
+    }
+
+    // ---------------------------------------------------------------- image files --
+    /// Put an image file on the canvas in place of a preview scan.
+    fn open_file(&mut self, path: PathBuf) {
+        if self.busy {
+            return;
+        }
+        if let Some(d) = path.parent() {
+            self.settings.open_dir = d.to_path_buf();
+        }
+        self.pull_settings();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        self.set_busy(true);
+        self.set_status(format!("Opening {name}…"));
+        std::thread::spawn(move || {
+            let opened = open_image(&path).map(|o| {
+                let (display, display_scale) = to_buffer(&o.image, DISPLAY_MAX);
+                Preview {
+                    geo: o.geometry(),
+                    image: Arc::new(o.image),
+                    display,
+                    display_scale,
+                    file: Some(OpenFile {
+                        stem: path
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string(),
+                        dpi: o.dpi,
+                    }),
+                }
+            });
+            post(move |app| {
+                app.set_busy(false);
+                match opened {
+                    Ok(pv) => {
+                        let (w, h) = (pv.image.width(), pv.image.height());
+                        app.preview = Some(pv);
+                        app.editor.clear();
+                        app.push_preview();
+                        // No automatic detection here: in an ordinary picture the splitter
+                        // finds "photos" that are not there.
+                        let more = match app.mode() {
+                            Mode::Photos => ", or press Detect photos if it is a scan of several",
+                            Mode::Documents => "",
+                        };
+                        app.set_status(format!("{name} ({w} × {h}): drag to mark a crop{more}"));
+                    }
+                    Err(e) => app.set_status(format!("Could not open {name}: {e}")),
+                }
+            });
+        });
+    }
+
+    fn close_file(&mut self) {
+        if self.busy || self.opened_file().is_none() {
+            return;
+        }
+        self.preview = None;
+        self.editor.clear();
+        self.push_preview();
+        self.set_status("Image closed");
     }
 
     // ---------------------------------------------------------------- scanning --
@@ -523,6 +671,10 @@ impl App {
             return;
         }
         self.pull_settings();
+        if self.opened_file().is_some() {
+            self.process_file();
+            return;
+        }
         let bed = self.caps.bed_mm;
         let clamp_area = |x0: f64, y0: f64, x1: f64, y1: f64| {
             let (bw, bh) = bed.unwrap_or((1e4, 1e4));
@@ -597,28 +749,28 @@ impl App {
                     dpi: r.dpi,
                     origin_mm: r.origin_mm,
                 };
-                let (buf, scale) = to_buffer(&r.image, 1800);
-                let ui = self.ui();
-                ui.set_preview_width(buf.width() as f32);
-                ui.set_preview_height(buf.height() as f32);
-                ui.set_preview(Image::from_rgb8(buf));
+                let (display, display_scale) = to_buffer(&r.image, DISPLAY_MAX);
                 self.preview = Some(Preview {
-                    image: r.image,
+                    image: Arc::new(r.image),
                     geo,
-                    display_scale: scale,
+                    display,
+                    display_scale,
+                    file: None,
                 });
                 self.editor.clear();
+                self.push_preview();
                 if self.mode() == Mode::Photos && self.settings.auto_detect {
                     self.detect_on_preview();
                 } else {
-                    self.push_boxes();
                     self.set_status("Preview ready — drag to choose an area, or press Scan");
                 }
-                self.update_hint();
             }
             Purpose::Final => match self.mode() {
                 Mode::Photos => self.process_photos(r),
-                Mode::Documents => self.process_page(r),
+                Mode::Documents => {
+                    let dpi = r.dpi;
+                    self.process_page(dpi, "document".into(), false, move || r.image);
+                }
             },
         }
     }
@@ -630,10 +782,98 @@ impl App {
         };
         let boxes = self.scan_boxes.clone();
         let auto = self.settings.auto_detect;
-        let params = DetectParams {
-            background: self.settings.background,
-            ..Default::default()
-        };
+        let params = self.detect_params();
+        self.set_status("Finding edges and saving photos…");
+        self.save_photos(Arc::new(r.image), geo, r.dpi, "photo".into(), move |img| {
+            // Re-detect on the full-resolution scan to refine edges of untouched boxes.
+            if !boxes.is_empty() {
+                let rep = detect_photos(img, geo, &params);
+                let det: Vec<RotatedRect> = rep.photos.iter().map(|d| d.rect).collect();
+                editor::refine_boxes(&boxes, &det)
+                    .into_iter()
+                    .map(|b| PhotoRegion {
+                        rect: b.rect,
+                        quarter_turns: b.quarter_turns,
+                        exact: false,
+                    })
+                    .collect()
+            } else if auto {
+                detect_photos(img, geo, &params)
+                    .photos
+                    .into_iter()
+                    .map(|d| PhotoRegion {
+                        rect: d.rect,
+                        quarter_turns: 0,
+                        exact: false,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        });
+    }
+
+    /// Save the crops of an opened image file: what the boxes show, cut from the file's own
+    /// pixels. Without boxes, the whole image.
+    fn process_file(&mut self) {
+        let Some(pv) = &self.preview else { return };
+        let Some(file) = pv.file.clone() else { return };
+        let (img, geo) = (pv.image.clone(), pv.geo);
+        let (w, h) = (img.width() as f64, img.height() as f64);
+        let mut regions: Vec<PhotoRegion> = self
+            .editor
+            .boxes
+            .iter()
+            .filter_map(|b| {
+                Some(PhotoRegion {
+                    rect: crop::clip_to_image(&img, geo, &b.rect)?,
+                    quarter_turns: b.quarter_turns,
+                    exact: b.edited,
+                })
+            })
+            .collect();
+        if self.editor.boxes.is_empty() {
+            let whole = RotatedRect::new(w / 2.0, h / 2.0, w, h, 0.0);
+            regions.push(PhotoRegion {
+                rect: geo.px_to_mm(&whole),
+                quarter_turns: 0,
+                exact: true,
+            });
+        } else if regions.is_empty() {
+            self.set_status("The boxes are outside the image");
+            return;
+        }
+        self.set_busy(true);
+        match self.mode() {
+            Mode::Photos => {
+                // A PDF's page size comes from the dpi, so it needs the believable one.
+                let dpi = file
+                    .dpi
+                    .filter(|_| self.settings.photo_format != ImageFormat::Pdf)
+                    .unwrap_or(geo.dpi);
+                self.set_status("Saving…");
+                self.save_photos(img, geo, dpi, file.stem, move |_| regions);
+            }
+            Mode::Documents => {
+                let r = regions.swap_remove(0);
+                self.process_page(geo.dpi, file.stem, true, move || {
+                    crop::rotate_quarter(&crop::extract(&img, geo, &r.rect, 0.0), r.quarter_turns)
+                });
+            }
+        }
+    }
+
+    /// Cut out, enhance and save photos on a background thread. `find_regions` runs there too;
+    /// if it returns none, the image is saved as it is. `dpi` is written to the files, `label`
+    /// is the `{name}` in their names.
+    fn save_photos(
+        &mut self,
+        img: Arc<DynamicImage>,
+        geo: ScanGeometry,
+        dpi: f64,
+        label: String,
+        find_regions: impl FnOnce(&DynamicImage) -> Vec<PhotoRegion> + Send + 'static,
+    ) {
         let out = PhotoOutput {
             color: self.settings.color_preset,
             inset_mm: self.settings.inset_mm,
@@ -644,44 +884,21 @@ impl App {
         let dir = self.settings.output_dir.clone();
         let naming = Naming {
             pattern: self.settings.name_pattern.clone(),
-            label: "photo".into(),
+            label,
         };
         let opts = ExportOptions {
             format: self.settings.photo_format,
             jpeg_quality: self.settings.jpeg_quality,
-            dpi: r.dpi,
+            dpi,
         };
-        self.set_status("Finding edges and saving photos…");
         self.busy = true;
         std::thread::spawn(move || {
-            // Re-detect on the full-resolution scan to refine edges of untouched boxes.
-            let regions: Vec<PhotoRegion> = if !boxes.is_empty() {
-                let rep = detect_photos(&r.image, geo, &params);
-                let det: Vec<RotatedRect> = rep.photos.iter().map(|d| d.rect).collect();
-                editor::refine_boxes(&boxes, &det)
-                    .into_iter()
-                    .map(|b| PhotoRegion {
-                        rect: b.rect,
-                        quarter_turns: b.quarter_turns,
-                    })
-                    .collect()
-            } else if auto {
-                detect_photos(&r.image, geo, &params)
-                    .photos
-                    .into_iter()
-                    .map(|d| PhotoRegion {
-                        rect: d.rect,
-                        quarter_turns: 0,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let regions = find_regions(&img);
             let photos = if regions.is_empty() {
-                vec![r.image.clone()]
+                vec![DynamicImage::clone(&img)]
             } else {
                 let enh = ml.as_deref().map(|m| m as &dyn Enhancer);
-                extract_photos_with(&r.image, geo, &regions, &out, enh)
+                extract_photos_with(&img, geo, &regions, &out, enh)
             };
             let saved = save_all(&photos, &dir, &naming, &stamp(), &opts);
             let thumbs: Vec<_> = photos.iter().map(thumb).collect();
@@ -693,7 +910,7 @@ impl App {
                         let batch: Vec<ResultEntry> = paths
                             .into_iter()
                             .zip(thumbs)
-                            .map(|(path, thumb)| ResultEntry { path, thumb })
+                            .map(|(path, thumb)| ResultEntry { path, thumb, dpi })
                             .collect();
                         app.results.splice(0..0, batch);
                         app.push_results();
@@ -736,7 +953,16 @@ impl App {
         self.ocr.clone()
     }
 
-    fn process_page(&mut self, r: ScanResult) {
+    /// Clean up a page on a background thread and save it (or queue it for the PDF). `load`
+    /// supplies the image there. `idle_after`: this is the whole job, so the app is no longer
+    /// busy once it is done (a scan's end is reported by the scanner thread instead).
+    fn process_page(
+        &mut self,
+        dpi: f64,
+        label: String,
+        idle_after: bool,
+        load: impl FnOnce() -> DynamicImage + Send + 'static,
+    ) {
         let params = DocParams {
             deskew: self.settings.deskew,
             whiten: self.settings.whiten,
@@ -751,33 +977,38 @@ impl App {
         let dir = self.settings.output_dir.clone();
         let naming = Naming {
             pattern: self.settings.name_pattern.clone(),
-            label: "document".into(),
+            label,
         };
         let opts = ExportOptions {
             format: fmt,
             jpeg_quality: self.settings.jpeg_quality,
-            dpi: r.dpi,
+            dpi,
         };
         self.set_status("Cleaning up page…");
         std::thread::spawn(move || {
-            let page = hp_core::document::process(&r.image, r.dpi, &params);
+            let page = hp_core::document::process(&load(), dpi, &params);
             let words = ocr.as_ref().and_then(|o| o.recognize(&page).ok());
             let t = thumb(&page);
             if fmt == ImageFormat::Pdf {
                 post(move |app| {
+                    if idle_after {
+                        app.set_busy(false);
+                    }
                     app.pages
-                        .push((page, words.map(|w| w.words).unwrap_or_default(), r.dpi));
+                        .push((page, words.map(|w| w.words).unwrap_or_default(), dpi));
                     app.ui().set_pending_pages(app.pages.len() as i32);
                     app.results.insert(
                         0,
                         ResultEntry {
                             path: PathBuf::new(),
                             thumb: t,
+                            dpi,
                         },
                     );
                     app.push_results();
+                    let more = if idle_after { "add" } else { "scan" };
                     app.set_status(format!(
-                        "Page {} added — scan more or press Save PDF",
+                        "Page {} added — {more} more or press Save PDF",
                         app.pages.len()
                     ));
                 });
@@ -788,21 +1019,27 @@ impl App {
                 {
                     let _ = std::fs::write(p.with_extension("txt"), &w.text);
                 }
-                post(move |app| match saved {
-                    Ok(paths) => {
-                        for p in paths {
-                            app.set_status(format!("Saved {}", p.display()));
-                            app.results.insert(
-                                0,
-                                ResultEntry {
-                                    path: p,
-                                    thumb: t.clone(),
-                                },
-                            );
-                        }
-                        app.push_results();
+                post(move |app| {
+                    if idle_after {
+                        app.set_busy(false);
                     }
-                    Err(e) => app.set_status(format!("Saving failed: {e}")),
+                    match saved {
+                        Ok(paths) => {
+                            for p in paths {
+                                app.set_status(format!("Saved {}", p.display()));
+                                app.results.insert(
+                                    0,
+                                    ResultEntry {
+                                        path: p,
+                                        thumb: t.clone(),
+                                        dpi,
+                                    },
+                                );
+                            }
+                            app.push_results();
+                        }
+                        Err(e) => app.set_status(format!("Saving failed: {e}")),
+                    }
                 });
             }
         });
@@ -824,11 +1061,9 @@ impl App {
         self.set_status("Writing PDF…");
         std::thread::spawn(move || {
             let dpi = pages.first().map(|p| p.2).unwrap_or(300.0);
-            let list: Vec<(DynamicImage, Vec<TextWord>)> =
-                pages.into_iter().map(|(i, w, _)| (i, w)).collect();
             let (path, _) = hp_core::pipeline::next_free_path(&dir, &naming, &stamp(), "pdf", 1);
             let res = hp_core::export::pdf_document(
-                &list,
+                &pages,
                 &ExportOptions {
                     format: ImageFormat::Pdf,
                     jpeg_quality: q,
@@ -892,7 +1127,7 @@ impl App {
         let opts = ExportOptions {
             format: fmt,
             jpeg_quality: self.settings.jpeg_quality,
-            dpi: self.settings.photo_dpi,
+            dpi: r.dpi,
         };
         std::thread::spawn(move || {
             let res = image::open(&path)
@@ -1033,7 +1268,13 @@ fn wire(ui: &MainWindow) {
         with_app(|a| {
             let p = a.display_to_mm(x as f64, y as f64);
             let ppm = a.display_ppm() * scale as f64; // screen px per mm
-            a.editor.pointer_down(p, 9.0 / ppm, 8.0);
+            // On an opened image, any crop big enough to handle on screen is fine.
+            a.editor.min_size = match &a.preview {
+                Some(pv) if pv.file.is_some() => (6.0 / ppm).max(1.0 / pv.geo.px_per_mm()),
+                _ => editor::MIN_SIZE_MM,
+            };
+            let handle = a.handle_offset();
+            a.editor.pointer_down(p, 9.0 / ppm, handle);
             a.ui().set_loupe_active(a.editor.is_placing_point());
             a.push_boxes();
         });
@@ -1097,6 +1338,27 @@ fn wire(ui: &MainWindow) {
             a.pull_settings();
             a.detect_on_preview();
         });
+    });
+    ui.on_open_image(|| {
+        let start = with_app(|a| a.settings.open_dir.clone()).unwrap_or_default();
+        // The dialog's filter is case-sensitive, and many cameras write .JPG.
+        let extensions: Vec<String> = EXTENSIONS
+            .iter()
+            .flat_map(|e| [e.to_string(), e.to_uppercase()])
+            .collect();
+        std::thread::spawn(move || {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_directory(&start)
+                .set_title("Open image")
+                .add_filter("Images", &extensions)
+                .pick_file()
+            {
+                post(move |a| a.open_file(path));
+            }
+        });
+    });
+    ui.on_close_image(|| {
+        with_app(|a| a.close_file());
     });
     ui.on_browse_output(|| {
         let start = with_app(|a| a.settings.output_dir.clone()).unwrap_or_default();
@@ -1281,9 +1543,8 @@ fn main() -> Result<(), slint::PlatformError> {
             Event::Error(e) => {
                 app.set_busy(false);
                 app.set_status(e);
-                if app.preview.is_none() {
-                    app.ui().set_preview_width(0.0);
-                }
+                // A cancelled preview scan has drawn over what was there.
+                app.push_preview();
             }
         })
     });

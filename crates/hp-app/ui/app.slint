@@ -438,6 +438,13 @@ export component MainWindow inherits Window {
     in property <float> preview-height;
     in property <[CropBoxUi]> boxes;
     in property <bool> has-selection;
+    // The canvas shows an opened image file, not a preview scan.
+    in property <bool> file-open;
+    // Short toolbar labels: the full ones need about 1170 px. Set in callbacks because a
+    // binding on the width would be a loop (the labels take part in the window's layout).
+    property <bool> compact;
+    init => { self.compact = self.width < 1180px; }
+    changed width => { self.compact = self.width < 1180px; }
     // Pointer is on (or dragging) a crop-box corner: show the magnifier.
     in property <bool> loupe-active;
     in-out property <bool> magnifier: true;
@@ -470,6 +477,8 @@ export component MainWindow inherits Window {
     callback clear-boxes();
     callback detect-again();
     callback browse-output();
+    callback open-image();
+    callback close-image();
     callback open-output();
     callback save-document();
     callback clear-pages();
@@ -578,11 +587,13 @@ export component MainWindow inherits Window {
                             if root.mode == 0 : ComboBox {
                                 model: root.resolutions;
                                 current-index <=> root.photo-res-index;
+                                enabled: !root.file-open;
                                 selected => { root.settings-changed(); }
                             }
                             if root.mode == 1 : ComboBox {
                                 model: root.resolutions;
                                 current-index <=> root.doc-res-index;
+                                enabled: !root.file-open;
                                 selected => { root.settings-changed(); }
                             }
                         }
@@ -591,6 +602,7 @@ export component MainWindow inherits Window {
                             if root.mode == 0 : ComboBox {
                                 model: root.color-modes;
                                 current-index <=> root.color-mode-index;
+                                enabled: !root.file-open;
                                 selected => { root.settings-changed(); }
                             }
                             if root.mode == 1 : ComboBox {
@@ -604,6 +616,7 @@ export component MainWindow inherits Window {
                             ComboBox {
                                 model: root.sources;
                                 current-index <=> root.source-index;
+                                enabled: !root.file-open;
                                 selected => { root.settings-changed(); }
                             }
                         }
@@ -614,6 +627,8 @@ export component MainWindow inherits Window {
                             Switch {
                                 text: "Find & split photos automatically";
                                 checked <=> root.auto-detect;
+                                // Opened images are split only on request (Detect photos).
+                                enabled: !root.file-open;
                                 toggled => { root.settings-changed(); }
                             }
                             Switch {
@@ -747,6 +762,8 @@ export component MainWindow inherits Window {
                         Switch {
                             text: "16-bit colour (TIFF/PNG/JXL)";
                             checked <=> root.high-bit-depth;
+                            // An opened image keeps the depth it has.
+                            enabled: !root.file-open;
                             toggled => { root.settings-changed(); }
                         }
                         Field {
@@ -784,7 +801,9 @@ export component MainWindow inherits Window {
                     BigButton {
                         horizontal-stretch: 1;
                         primary: true;
-                        text: root.mode == 0 ? "Scan photos" : "Scan page";
+                        text: root.file-open
+                            ? (root.mode == 1 ? "Process page" : root.boxes.length == 0 ? "Save image" : root.boxes.length == 1 ? "Save crop" : "Save crops")
+                            : (root.mode == 0 ? "Scan photos" : "Scan page");
                         clicked => { root.do-scan(); }
                     }
                 }
@@ -811,28 +830,39 @@ export component MainWindow inherits Window {
                     padding-bottom: 8px;
                     spacing: 4px;
                     ToolButton {
-                        text: "Detect photos";
+                        text: root.compact ? "Open…" : "Open image…";
+                        enabled: !root.busy;
+                        clicked => { root.open-image(); }
+                    }
+                    if root.file-open : ToolButton {
+                        text: root.compact ? "Close" : "Close image";
+                        enabled: !root.busy;
+                        clicked => { root.close-image(); }
+                    }
+                    Rectangle { width: 1px; background: Theme.line; }
+                    ToolButton {
+                        text: root.compact ? "Detect" : "Detect photos";
                         enabled: !root.busy && root.preview-width > 0;
                         clicked => { root.detect-again(); }
                     }
                     ToolButton {
-                        text: "Clear boxes";
+                        text: root.compact ? "Clear" : "Clear boxes";
                         enabled: root.boxes.length > 0;
                         clicked => { root.clear-boxes(); }
                     }
                     Rectangle { width: 1px; background: Theme.line; }
                     ToolButton {
-                        text: "⟲ Rotate";
+                        text: root.compact ? "⟲" : "⟲ Rotate";
                         enabled: root.has-selection;
                         clicked => { root.turn-selected(-1); }
                     }
                     ToolButton {
-                        text: "⟳ Rotate";
+                        text: root.compact ? "⟳" : "⟳ Rotate";
                         enabled: root.has-selection;
                         clicked => { root.turn-selected(1); }
                     }
                     ToolButton {
-                        text: "✕ Delete";
+                        text: root.compact ? "✕" : "✕ Delete";
                         enabled: root.has-selection;
                         clicked => { root.delete-selected(); }
                     }
@@ -908,6 +938,11 @@ export component MainWindow inherits Window {
                         text: root.mode == 0
                             ? "Tip: a black sheet behind the photos gives the most reliable splitting."
                             : "Tip: use the document feeder source for multi-page documents.";
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Or press Open image… to crop a picture you already have.";
                         color: Theme.muted;
                         horizontal-alignment: center;
                     }

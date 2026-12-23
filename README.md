@@ -13,6 +13,8 @@ and saved as its own file.
   A magnifier appears beside the pointer at box corners (or while `Shift` is held) for
   precise placement. Untouched boxes are re-fitted on the full-resolution scan for maximum
   precision.
+- **Crop any image file.** Open a picture in place of a preview scan and use the same boxes
+  to cut, straighten and restore parts of it. No scanner needed.
 - **Only the needed area is scanned** at high resolution, which saves time.
 - **Colour correction:** Auto, Restore faded (per-channel recovery of colour-shifted
   prints), Vivid and Monochrome, or none.
@@ -73,6 +75,24 @@ that your scanner shows up with `scanimage -L`.
 - On the canvas: drag on empty space to add a box, `Del` or `Backspace` removes the selected
   box, `r` / `R` rotate its output clockwise / anticlockwise, and holding `Shift` shows the
   magnifier anywhere. The mouse wheel over the magnifier changes its zoom (2–16×).
+
+## Cropping an image file
+
+**Open image…** in the toolbar puts a JPEG, PNG, TIFF, WebP or BMP file on the canvas.
+
+- Draw as many boxes as you like and press **Save crops**. Each box becomes its own file in the
+  output folder; without boxes, the whole image is saved. The original is never changed.
+- Boxes that are not rotated copy the original pixels exactly (choose PNG or TIFF to keep them
+  that way in the file). Colour correction and restoration apply as they do to scans.
+- For an existing scan with several prints in it, press **Detect photos**.
+- In **Documents** mode the image (or the part inside the box) is cleaned up like a scanned
+  page, with OCR, and can be combined with other pages in one PDF.
+- `{name}` in the file name pattern is the name of the opened file (`document` for PDFs of
+  several pages).
+- Transparent areas become white, and metadata such as the date taken and embedded colour
+  profiles is not carried over.
+
+**Preview** or **Close image** goes back to the scanner.
 
 ## Command line
 

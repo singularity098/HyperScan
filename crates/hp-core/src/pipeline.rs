@@ -18,6 +18,9 @@ pub struct PhotoRegion {
     pub rect: RotatedRect,
     /// Extra clockwise quarter turns applied after straightening.
     pub quarter_turns: i32,
+    /// Cut exactly along `rect`, without [`PhotoOutput::inset_mm`].
+    #[serde(default)]
+    pub exact: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,7 +110,8 @@ pub fn extract_photos_with(
     regions
         .par_iter()
         .map(|r| {
-            let p = crop::extract(img, geo, &r.rect, out.inset_mm);
+            let inset = if r.exact { 0.0 } else { out.inset_mm };
+            let p = crop::extract(img, geo, &r.rect, inset);
             let p = enhance_photo(p, geo.dpi, out, enhancer);
             crop::rotate_quarter(&p, r.quarter_turns)
         })
@@ -240,6 +244,48 @@ pub mod presets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Opened images can be any size and shape, and crops of them just a few pixels.
+    #[test]
+    fn tiny_and_thin_images_are_handled() {
+        for (w, h) in [
+            (1, 1),
+            (2, 3),
+            (7, 7),
+            (17, 40),
+            (1, 500),
+            (3000, 2),
+            (64, 64),
+        ] {
+            let img = DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |x, y| {
+                image::Rgb([(x * 37) as u8, (y * 91) as u8, ((x + y) * 13) as u8])
+            }));
+            let side = w.max(h) as f64;
+            for dpi in [side / 297.0 * 25.4, 72.0, 600.0] {
+                let geo = ScanGeometry::new(dpi);
+                crate::detect_photos(&img, geo, &Default::default());
+                crate::document::process(&img, dpi, &Default::default());
+                let whole =
+                    RotatedRect::new(w as f64 / 2.0, h as f64 / 2.0, w as f64, h as f64, 0.0);
+                let region = PhotoRegion {
+                    rect: geo.px_to_mm(&whole),
+                    quarter_turns: 0,
+                    exact: true,
+                };
+                for color in ColorPreset::ALL {
+                    let out = PhotoOutput {
+                        color,
+                        dust: DustLevel::Strong,
+                        ..Default::default()
+                    };
+                    let got = extract_photos(&img, geo, std::slice::from_ref(&region), &out);
+                    assert_eq!((got[0].width(), got[0].height()), (w, h));
+                }
+                let plain = extract_photos(&img, geo, &[region], &PhotoOutput::default());
+                assert_eq!(plain[0], img, "whole image must be copied exactly");
+            }
+        }
+    }
 
     #[test]
     fn naming_and_collisions() {

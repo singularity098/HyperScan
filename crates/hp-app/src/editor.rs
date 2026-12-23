@@ -4,7 +4,8 @@
 use hp_core::geom::{clip_convex, polygon_area};
 use hp_core::{Point, RotatedRect};
 
-const MIN_SIZE_MM: f64 = 5.0;
+/// Default for [`Editor::min_size`]: smaller than any print.
+pub const MIN_SIZE_MM: f64 = 5.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CropBox {
@@ -46,6 +47,8 @@ enum Drag {
 pub struct Editor {
     pub boxes: Vec<CropBox>,
     pub selected: Option<u64>,
+    /// Shortest side a box can be drawn or resized to (mm).
+    pub min_size: f64,
     drag: Drag,
     next_id: u64,
 }
@@ -55,6 +58,7 @@ impl Default for Editor {
         Self {
             boxes: Vec::new(),
             selected: None,
+            min_size: MIN_SIZE_MM,
             drag: Drag::None,
             next_id: 1,
         }
@@ -172,6 +176,7 @@ impl Editor {
 
     /// Returns true if anything changed.
     pub fn pointer_move(&mut self, p: Point) -> bool {
+        let min = self.min_size;
         match self.drag.clone() {
             Drag::None => false,
             Drag::Move { id, start, orig } => {
@@ -186,11 +191,11 @@ impl Editor {
                 let d = p - opposite;
                 let mut u = d.x * ux.x + d.y * ux.y;
                 let mut v = d.x * uy.x + d.y * uy.y;
-                if u.abs() < MIN_SIZE_MM {
-                    u = MIN_SIZE_MM.copysign(if u == 0.0 { 1.0 } else { u });
+                if u.abs() < min {
+                    u = min.copysign(if u == 0.0 { 1.0 } else { u });
                 }
-                if v.abs() < MIN_SIZE_MM {
-                    v = MIN_SIZE_MM.copysign(if v == 0.0 { 1.0 } else { v });
+                if v.abs() < min {
+                    v = min.copysign(if v == 0.0 { 1.0 } else { v });
                 }
                 if let Some(b) = self.get_mut(id) {
                     b.rect = RotatedRect {
@@ -232,7 +237,7 @@ impl Editor {
                 );
                 if let Some(b) = self.get_mut(id) {
                     b.rect = rect;
-                } else if rect.w >= 1.0 || rect.h >= 1.0 {
+                } else if rect.w >= min / 5.0 || rect.h >= min / 5.0 {
                     self.boxes.push(CropBox {
                         id,
                         rect,
@@ -253,8 +258,9 @@ impl Editor {
             Drag::Create { id, .. } => {
                 // Discard accidental tiny boxes (i.e. a click on empty space).
                 let before = self.boxes.len();
+                let min = self.min_size;
                 self.boxes
-                    .retain(|b| b.id != id || (b.rect.w >= MIN_SIZE_MM && b.rect.h >= MIN_SIZE_MM));
+                    .retain(|b| b.id != id || (b.rect.w >= min && b.rect.h >= min));
                 if self.boxes.len() != before {
                     self.selected = None;
                 }
@@ -425,6 +431,21 @@ mod tests {
         assert_eq!(e.boxes.len(), 2);
         assert_eq!(e.selected, Some(e.boxes[1].id));
         assert!(e.delete_selected());
+        assert_eq!(e.boxes.len(), 1);
+    }
+
+    #[test]
+    fn small_boxes_when_allowed() {
+        let mut e = Editor::default();
+        let draw = |e: &mut Editor| {
+            e.pointer_down(Point::new(10.0, 10.0), 0.1, 1.0);
+            e.pointer_move(Point::new(12.0, 11.5));
+            e.pointer_up();
+        };
+        draw(&mut e);
+        assert!(e.boxes.is_empty());
+        e.min_size = 1.0;
+        draw(&mut e);
         assert_eq!(e.boxes.len(), 1);
     }
 
