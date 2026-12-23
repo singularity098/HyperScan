@@ -400,14 +400,15 @@ mod tests {
         let path = std::env::temp_dir().join(format!("update-test-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let mut updates = Updates::load(&path, "owner/name");
-        assert!(!updates.enabled()); // tests are local builds
+        // On by default, except in a local build (CI sets a build number for tests too).
+        assert_eq!(updates.enabled(), channel() != "local");
         updates.set_enabled(true);
         updates.set_channel("dev");
         updates.change(|state| {
-            state.checked.entry("dev".into()).or_default().latest = published("9.0.0", 7);
+            state.checked.entry("dev".into()).or_default().latest = published("9.0.0", 999_999_999);
         });
         let mut again = Updates::load(&path, "owner/name");
-        assert_eq!(again.notice("0.1.0"), Some(published("9.0.0", 7)));
+        assert_eq!(again.notice("0.1.0"), Some(published("9.0.0", 999_999_999)));
         assert_eq!(
             again.page_url(),
             "https://github.com/owner/name/releases/tag/dev"
