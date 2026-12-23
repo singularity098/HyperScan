@@ -14,6 +14,12 @@ export struct CropBoxUi {
     label: string,
 }
 
+// A sharper cut-out of the canvas image, placed in preview-image pixels. None if w is 0.
+export struct Tile {
+    image: image,
+    x: float, y: float, w: float, h: float,
+}
+
 export struct ResultItem {
     image: image,
     label: string,
@@ -205,6 +211,8 @@ component Loupe inherits Rectangle {
     in property <image> source;
     in property <float> image-width;
     in property <float> image-height;
+    in property <Tile> tile;
+    in property <float> image-scale: 1;
     in property <[CropBoxUi]> boxes;
     in property <float> px;
     in property <float> py;
@@ -229,6 +237,15 @@ component Loupe inherits Rectangle {
             image-fit: fill;
             // Beyond ~6 screen px per scanned pixel, show the real pixels rather than a blur.
             image-rendering: root.s >= 6 ? ImageRendering.pixelated : ImageRendering.smooth;
+        }
+        if root.tile.w > 0 : Image {
+            x: (root.c + (root.tile.x - root.px) * root.s) * 1px;
+            y: (root.c + (root.tile.y - root.py) * root.s) * 1px;
+            width: root.tile.w * root.s * 1px;
+            height: root.tile.h * root.s * 1px;
+            source: root.tile.image;
+            image-fit: fill;
+            image-rendering: root.s * root.image-scale >= 6 ? ImageRendering.pixelated : ImageRendering.smooth;
         }
         for b in root.boxes : Path {
             width: parent.width;
@@ -391,7 +408,7 @@ export component MainWindow inherits Window {
     icon: @image-url("../../../assets/hyperscan.png");
     preferred-width: 1400px;
     preferred-height: 900px;
-    min-width: 980px;
+    min-width: 1000px;
     min-height: 640px;
     background: Theme.bg;
     default-font-size: 13px;
@@ -436,15 +453,26 @@ export component MainWindow inherits Window {
     in property <image> preview;
     in property <float> preview-width;
     in property <float> preview-height;
+    // Preview-image pixels per pixel of the scan or file it shows (1 unless that is large).
+    in property <float> preview-scale: 1;
+    in property <Tile> tile;
+    in property <Tile> loupe-tile;
+    // Magnification relative to the whole image fitting the canvas, and the preview-image
+    // point in the canvas centre (`canvas.cx`/`cy` keep it within bounds).
+    property <float> view-zoom: 1;
+    property <float> view-cx;
+    property <float> view-cy;
+    // Set in a callback: a binding on the canvas size would be a loop, as for `compact`.
+    property <string> zoom-label: "100%";
     in property <[CropBoxUi]> boxes;
     in property <bool> has-selection;
     // The canvas shows an opened image file, not a preview scan.
     in property <bool> file-open;
-    // Short toolbar labels: the full ones need about 1170 px. Set in callbacks because a
+    // Short toolbar labels: the full ones need about 1330 px. Set in callbacks because a
     // binding on the width would be a loop (the labels take part in the window's layout).
     property <bool> compact;
-    init => { self.compact = self.width < 1180px; }
-    changed width => { self.compact = self.width < 1180px; }
+    init => { self.compact = self.width < 1340px; }
+    changed width => { self.compact = self.width < 1340px; }
     // Pointer is on (or dragging) a crop-box corner: show the magnifier.
     in property <bool> loupe-active;
     in-out property <bool> magnifier: true;
@@ -472,6 +500,27 @@ export component MainWindow inherits Window {
     callback canvas-move(float, float);
     callback canvas-up();
     callback canvas-hover(float, float, float);
+    // Zoom, visible area (x, y, width, height in preview-image pixels), screen pixels per
+    // preview-image pixel.
+    callback view-changed(float, float, float, float, float, float);
+    // Magnifier centre, its reach to either side, screen pixels per preview-image pixel.
+    callback loupe-moved(float, float, float, float);
+
+    public function zoom-fit() { root.view-zoom = 1; }
+    // Zoom so that the canvas point (mx, my) stays where it is.
+    function zoom-to(zoom: float, mx: float, my: float) {
+        if (root.preview-width == 0 || root.busy) {
+            return;
+        }
+        let ix = (mx - canvas.ox) / canvas.scale;
+        let iy = (my - canvas.oy) / canvas.scale;
+        root.view-zoom = max(1, min(canvas.max-zoom, zoom));
+        root.view-cx = ix + (canvas.cw / 2 - mx) / canvas.scale;
+        root.view-cy = iy + (canvas.ch / 2 - my) / canvas.scale;
+    }
+    function zoom-by(factor: float) {
+        root.zoom-to(root.view-zoom * factor, canvas.cw / 2, canvas.ch / 2);
+    }
     callback delete-selected();
     callback turn-selected(int);
     callback clear-boxes();
@@ -866,14 +915,39 @@ export component MainWindow inherits Window {
                         enabled: root.has-selection;
                         clicked => { root.delete-selected(); }
                     }
+                    Rectangle { width: 1px; background: Theme.line; }
+                    ToolButton {
+                        text: "−";
+                        enabled: !root.busy && root.preview-width > 0 && root.view-zoom > 1;
+                        clicked => { root.zoom-by(1 / 1.5); }
+                    }
+                    Rectangle {
+                        width: 44px;
+                        Text {
+                            text: root.preview-width > 0 ? root.zoom-label : "";
+                            color: Theme.muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ToolButton {
+                        text: "+";
+                        enabled: !root.busy && root.preview-width > 0 && root.view-zoom < canvas.max-zoom;
+                        clicked => { root.zoom-by(1.5); }
+                    }
+                    ToolButton {
+                        text: "Fit";
+                        enabled: !root.busy && root.preview-width > 0 && root.view-zoom > 1;
+                        clicked => { root.zoom-fit(); }
+                    }
                     Rectangle { horizontal-stretch: 1; }
                     Text {
-                        text: root.boxes.length == 0 ? "" : root.boxes.length + (root.boxes.length == 1 ? " area" : " areas");
+                        text: root.compact || root.boxes.length == 0 ? "" : root.boxes.length + (root.boxes.length == 1 ? " area" : " areas");
                         color: Theme.muted;
                         vertical-alignment: center;
                         horizontal-stretch: 0;
                     }
-                    Rectangle { width: 10px; }
+                    Rectangle { width: root.compact ? 0px : 10px; }
                     HorizontalLayout {
                         spacing: 2px;
                         WindowButton {
@@ -915,15 +989,55 @@ export component MainWindow inherits Window {
                 property <float> cw: self.width / 1px;
                 property <float> ch: self.height / 1px;
                 property <float> pad: 24;
-                property <float> scale: root.preview-width > 0 ? min((cw - 2 * pad) / root.preview-width, (ch - 2 * pad) / root.preview-height) : 1;
-                property <float> ox: (cw - root.preview-width * scale) / 2;
-                property <float> oy: (ch - root.preview-height * scale) / 2;
+                property <float> fit-scale: root.preview-width > 0 ? min((cw - 2 * pad) / root.preview-width, (ch - 2 * pad) / root.preview-height) : 1;
+                // Screen pixels per preview-image pixel.
+                property <float> scale: fit-scale * root.view-zoom;
+                // Up to 16 screen pixels per pixel of the scan or file.
+                property <float> max-zoom: max(1, 16 / (fit-scale * root.preview-scale));
+                property <float> percent: scale * root.preview-scale * (1px / 1phx) * 100;
+                // The preview-image point in the canvas centre. A side that fits is centred;
+                // otherwise the image's edge comes at most `pad` into the canvas.
+                property <float> reach-x: (cw / 2 - pad) / scale;
+                property <float> reach-y: (ch / 2 - pad) / scale;
+                property <float> cx: 2 * reach-x >= root.preview-width ? root.preview-width / 2 : max(reach-x, min(root.preview-width - reach-x, root.view-cx));
+                property <float> cy: 2 * reach-y >= root.preview-height ? root.preview-height / 2 : max(reach-y, min(root.preview-height - reach-y, root.view-cy));
+                property <float> ox: cw / 2 - cx * scale;
+                property <float> oy: ch / 2 - cy * scale;
+                // Dragging the view: with the middle or right button, or Space held.
+                property <bool> space-held;
+                property <bool> panning;
+                // The left button is down on a box or drawing one.
+                property <bool> drawing;
+                property <float> pan-x;
+                property <float> pan-y;
+                function report-view() {
+                    report-loupe();
+                    root.view-changed(root.view-zoom, -ox / scale, -oy / scale, cw / scale, ch / scale, scale * (1px / 1phx));
+                }
+                changed percent => { root.zoom-label = Math.round(percent) + "%"; }
+                changed scale => { report-view(); }
+                changed ox => { report-view(); }
+                changed oy => { report-view(); }
+                changed cw => { report-view(); }
+                changed ch => { report-view(); }
                 // Pointer position in canvas pixels, and the magnifier state.
                 property <float> mx: ta.mouse-x / 1px;
                 property <float> my: ta.mouse-y / 1px;
                 property <bool> shift-held;
                 property <bool> show-loupe: root.magnifier && root.preview-width > 0 && !root.busy
+                    && !panning && !space-held
                     && (ta.has-hover || ta.pressed) && (root.loupe-active || shift-held);
+                property <float> loupe-size: min(220, min(cw, ch) / 2);
+                function report-loupe() {
+                    if (show-loupe) {
+                        root.loupe-moved((mx - ox) / scale, (my - oy) / scale, loupe-size / 2 / (scale * root.loupe-zoom), scale * root.loupe-zoom * (1px / 1phx));
+                    }
+                }
+                changed show-loupe => { report-loupe(); }
+                changed mx => { report-loupe(); }
+                changed my => { report-loupe(); }
+                property <float> loupe-zoom: root.loupe-zoom;
+                changed loupe-zoom => { report-loupe(); }
 
                 if root.preview-width == 0 : VerticalLayout {
                     alignment: center;
@@ -955,7 +1069,16 @@ export component MainWindow inherits Window {
                     height: root.preview-height * canvas.scale * 1px;
                     source: root.preview;
                     image-fit: fill;
-                    image-rendering: smooth;
+                    image-rendering: canvas.scale >= 6 ? ImageRendering.pixelated : ImageRendering.smooth;
+                }
+                if root.tile.w > 0 : Image {
+                    x: (canvas.ox + root.tile.x * canvas.scale) * 1px;
+                    y: (canvas.oy + root.tile.y * canvas.scale) * 1px;
+                    width: root.tile.w * canvas.scale * 1px;
+                    height: root.tile.h * canvas.scale * 1px;
+                    source: root.tile.image;
+                    image-fit: fill;
+                    image-rendering: canvas.scale * root.preview-scale >= 6 ? ImageRendering.pixelated : ImageRendering.smooth;
                 }
 
                 for b in root.boxes : Path {
@@ -1031,39 +1154,66 @@ export component MainWindow inherits Window {
 
                 ta := TouchArea {
                     enabled: !root.busy && root.preview-width > 0;
-                    mouse-cursor: canvas.show-loupe ? MouseCursor.crosshair : MouseCursor.default;
+                    mouse-cursor: canvas.panning ? MouseCursor.grabbing : canvas.space-held ? MouseCursor.grab : canvas.show-loupe ? MouseCursor.crosshair : MouseCursor.default;
                     pointer-event(e) => {
+                        if (canvas.panning) {
+                            if (e.kind == PointerEventKind.move) {
+                                root.view-cx = canvas.cx - (canvas.mx - canvas.pan-x) / canvas.scale;
+                                root.view-cy = canvas.cy - (canvas.my - canvas.pan-y) / canvas.scale;
+                                canvas.pan-x = canvas.mx;
+                                canvas.pan-y = canvas.my;
+                            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                                canvas.panning = false;
+                            }
+                            return;
+                        }
+                        if (e.kind == PointerEventKind.down && !canvas.drawing
+                            && (canvas.space-held || e.button == PointerEventButton.middle || e.button == PointerEventButton.right)) {
+                            focus.focus();
+                            canvas.pan-x = canvas.mx;
+                            canvas.pan-y = canvas.my;
+                            canvas.panning = true;
+                            return;
+                        }
                         if (e.kind == PointerEventKind.move) {
                             canvas.shift-held = e.modifiers.shift;
                             root.canvas-hover((self.mouse-x / 1px - canvas.ox) / canvas.scale, (self.mouse-y / 1px - canvas.oy) / canvas.scale, canvas.scale);
                         }
                         if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
                             focus.focus();
+                            canvas.drawing = true;
                             root.canvas-down((self.mouse-x / 1px - canvas.ox) / canvas.scale, (self.mouse-y / 1px - canvas.oy) / canvas.scale, canvas.scale);
                         } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                            canvas.drawing = false;
                             root.canvas-up();
                         }
                     }
                     moved => {
-                        if (self.pressed) {
+                        if (self.pressed && !canvas.panning) {
                             root.canvas-move((self.mouse-x / 1px - canvas.ox) / canvas.scale, (self.mouse-y / 1px - canvas.oy) / canvas.scale);
                         }
                     }
-                    // Mouse wheel over the magnifier changes its zoom.
+                    // The mouse wheel zooms the magnifier while it is shown (without Ctrl), else
+                    // the canvas around the pointer.
                     scroll-event(e) => {
-                        if (!canvas.show-loupe || e.delta-y == 0) {
+                        if (e.delta-y == 0) {
                             return reject;
                         }
                         // One wheel notch (60 px) is 1.25×; touchpads send many small deltas.
-                        root.loupe-zoom = max(2, min(16, root.loupe-zoom * Math.pow(1.25, max(-1, min(1, e.delta-y / 60px)))));
-                        root.settings-changed();
+                        let factor = Math.pow(1.25, max(-1, min(1, e.delta-y / 60px)));
+                        if (canvas.show-loupe && !e.modifiers.control) {
+                            root.loupe-zoom = max(2, min(16, root.loupe-zoom * factor));
+                            root.settings-changed();
+                        } else {
+                            root.zoom-to(root.view-zoom * factor, canvas.mx, canvas.my);
+                        }
                         accept
                     }
                 }
 
                 if canvas.show-loupe : Loupe {
                     property <float> gap: 28;
-                    property <float> sz: min(220, min(canvas.cw, canvas.ch) / 2);
+                    property <float> sz: canvas.loupe-size;
                     // Up and to the right of the pointer; flipped when that leaves the canvas.
                     x: max(0, canvas.mx + gap + sz <= canvas.cw ? canvas.mx + gap : canvas.mx - gap - sz) * 1px;
                     y: max(0, min(canvas.ch - sz, canvas.my - gap - sz >= 0 ? canvas.my - gap - sz : canvas.my + gap)) * 1px;
@@ -1072,6 +1222,8 @@ export component MainWindow inherits Window {
                     source: root.preview;
                     image-width: root.preview-width;
                     image-height: root.preview-height;
+                    tile: root.loupe-tile;
+                    image-scale: root.preview-scale;
                     boxes: root.boxes;
                     px: (canvas.mx - canvas.ox) / canvas.scale;
                     py: (canvas.my - canvas.oy) / canvas.scale;
@@ -1087,12 +1239,23 @@ export component MainWindow inherits Window {
                         if (e.text == Key.Shift) { canvas.shift-held = true; return reject; }
                         if (e.text == "r") { root.turn-selected(1); return accept; }
                         if (e.text == "R") { root.turn-selected(-1); return accept; }
+                        if (e.text == Key.Space) { canvas.space-held = true; return accept; }
+                        if (e.text == "+" || e.text == "=") { root.zoom-by(1.25); return accept; }
+                        if (e.text == "-") { root.zoom-by(1 / 1.25); return accept; }
+                        if (e.text == "0") { root.zoom-fit(); return accept; }
+                        if (e.text == "1") {
+                            root.zoom-to(root.view-zoom * 100 / canvas.percent, canvas.cw / 2, canvas.ch / 2);
+                            return accept;
+                        }
                         reject
                     }
                     key-released(e) => {
                         if (e.text == Key.Shift) { canvas.shift-held = false; }
+                        if (e.text == Key.Space) { canvas.space-held = false; }
                         reject
                     }
+                    // The release goes elsewhere if the focus moved while Space was down.
+                    changed has-focus => { canvas.space-held = false; }
                 }
 
                 if root.busy : Rectangle {

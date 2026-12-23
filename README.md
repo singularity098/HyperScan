@@ -72,9 +72,13 @@ that your scanner shows up with `scanimage -L`.
   together). **Scan photos** then scans only the area around the boxes at full resolution.
 - 600 dpi (the default) captures everything a typical print holds. Use 1200 dpi with 16-bit
   TIFF for archival masters or small prints you want to enlarge.
+- **Zoom** with the mouse wheel (around the pointer), the toolbar or `+` / `-`; `0` fits the
+  whole image, `1` shows it at 100%. Drag with the middle or right button, or with `Space` held,
+  to move around.
 - On the canvas: drag on empty space to add a box, `Del` or `Backspace` removes the selected
   box, `r` / `R` rotate its output clockwise / anticlockwise, and holding `Shift` shows the
-  magnifier anywhere. The mouse wheel over the magnifier changes its zoom (2–16×).
+  magnifier anywhere. While the magnifier is shown, the mouse wheel changes its zoom (2–16×);
+  `Ctrl` + wheel still zooms the canvas.
 
 ## Cropping an image file
 

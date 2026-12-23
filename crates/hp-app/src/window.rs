@@ -15,7 +15,7 @@ use std::cell::Cell;
 const APP_ID: &str = "hyperscan";
 
 /// The smallest size `MainWindow` allows, in logical pixels.
-const MIN_SIZE: (f32, f32) = (980.0, 640.0);
+const MIN_SIZE: (f32, f32) = (1000.0, 640.0);
 
 thread_local! {
     /// The place and size the window had when last neither maximised nor minimised, and

@@ -2,6 +2,7 @@
 
 mod editor;
 mod settings;
+mod tile;
 mod window;
 mod worker;
 
@@ -29,6 +30,8 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tile::Area;
 use worker::{Command, Event, Purpose, Worker};
 
 slint::include_modules!();
@@ -68,6 +71,20 @@ struct OpenFile {
     dpi: Option<f64>,
 }
 
+/// The part of the canvas image on screen.
+#[derive(Clone, Copy)]
+struct View {
+    /// Magnification relative to the whole image fitting the canvas.
+    zoom: f64,
+    /// In displayed preview pixels; can reach beyond the image.
+    area: Area,
+    /// Screen pixels per displayed preview pixel.
+    density: f64,
+}
+
+/// Share of the visible area added around a tile, so that small pans stay sharp.
+const TILE_MARGIN: f64 = 0.15;
+
 /// A cleaned-up page waiting for the PDF: image, OCR words, dpi.
 type PdfPage = (DynamicImage, Vec<TextWord>, f64);
 
@@ -84,6 +101,11 @@ struct App {
     devices: Vec<DeviceInfo>,
     caps: Capabilities,
     preview: Option<Preview>,
+    view: View,
+    /// Renders the tile once the view has come to rest.
+    tile_timer: slint::Timer,
+    /// Counts views, to drop tiles that are finished too late.
+    tile_id: u64,
     editor: Editor,
     results: Vec<ResultEntry>,
     pages: Vec<PdfPage>,
@@ -139,6 +161,21 @@ fn to_buffer(img: &DynamicImage, max: u32) -> (SharedPixelBuffer<Rgb8Pixel>, f64
         SharedPixelBuffer::clone_from_slice(rgb.as_raw(), rgb.width(), rgb.height()),
         s,
     )
+}
+
+/// A rendered tile for the UI. `k` is displayed preview pixels per image pixel.
+fn tile_ui(tile: Option<(SharedPixelBuffer<Rgb8Pixel>, Area)>, k: f64) -> Tile {
+    let Some((buf, area)) = tile else {
+        return Tile::default();
+    };
+    let a = area.scaled(k);
+    Tile {
+        image: Image::from_rgb8(buf),
+        x: a.x as f32,
+        y: a.y as f32,
+        w: a.w as f32,
+        h: a.h as f32,
+    }
 }
 
 fn open_path(p: &Path) {
@@ -344,7 +381,7 @@ impl App {
     fn update_hint(&self) {
         let hint = match (self.mode(), &self.preview) {
             (_, None) => "",
-            (Mode::Photos, Some(_)) => "Drag to add · R rotates output · Del removes",
+            (Mode::Photos, Some(_)) => "Drag to add · R rotates output · Del removes · Wheel zooms",
             (Mode::Documents, Some(p)) if p.file.is_some() => "Drag to crop the page",
             (Mode::Documents, Some(_)) => "Drag to limit the scan area",
         };
@@ -425,29 +462,94 @@ impl App {
     }
 
     /// Distance of the rotation handle from its box (mm). An opened image can have any
-    /// physical size, so there it is the same share of the image as on an A4 bed.
+    /// physical size, so there it is the same share of the image as on an A4 bed. Zooming in
+    /// keeps the distance on screen.
     fn handle_offset(&self) -> f64 {
-        match &self.preview {
+        let offset = match &self.preview {
             Some(pv) if pv.file.is_some() => {
                 let side = pv.image.width().max(pv.image.height()) as f64;
                 HANDLE_OFFSET_MM / 297.0 * side / pv.geo.px_per_mm()
             }
             _ => HANDLE_OFFSET_MM,
-        }
+        };
+        offset / self.view.zoom
     }
 
     fn opened_file(&self) -> Option<&OpenFile> {
         self.preview.as_ref()?.file.as_ref()
     }
 
+    fn on_view(&mut self, view: View) {
+        let zoomed = view.zoom != self.view.zoom;
+        self.view = view;
+        if zoomed {
+            self.push_boxes(); // the rotation handle moves
+        }
+        self.schedule_tile();
+    }
+
+    /// Sharpen the canvas once the view has not changed for a moment.
+    fn schedule_tile(&mut self) {
+        self.tile_id += 1;
+        self.tile_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(80),
+            || {
+                with_app(|a| a.render_tile());
+            },
+        );
+    }
+
+    fn render_tile(&mut self) {
+        let Some(pv) = &self.preview else { return };
+        let View { area, density, .. } = self.view;
+        let k = pv.display_scale;
+        if k >= 1.0 || density <= 1.0 {
+            // The reduced copy has all the pixels the screen can show.
+            self.ui().set_tile(Tile::default());
+            return;
+        }
+        let (img, id) = (pv.image.clone(), self.tile_id);
+        std::thread::spawn(move || {
+            let area = area.grown(TILE_MARGIN).scaled(1.0 / k);
+            let tile = tile::render(&img, area, density * k);
+            post(move |app| {
+                if app.tile_id == id {
+                    app.ui().set_tile(tile_ui(tile, k));
+                }
+            });
+        });
+    }
+
+    fn on_loupe(&self, x: f64, y: f64, reach: f64, density: f64) {
+        let Some(pv) = &self.preview else { return };
+        let k = pv.display_scale;
+        if k >= 1.0 {
+            return;
+        }
+        let area = Area {
+            x: x - reach,
+            y: y - reach,
+            w: 2.0 * reach,
+            h: 2.0 * reach,
+        };
+        let area = area.grown(TILE_MARGIN).scaled(1.0 / k);
+        let tile = tile::render(&pv.image, area, density * k);
+        self.ui().set_loupe_tile(tile_ui(tile, k));
+    }
+
     /// Show `self.preview` (or the empty bed) on the canvas.
-    fn push_preview(&self) {
+    fn push_preview(&mut self) {
         let ui = self.ui();
+        ui.set_tile(Tile::default());
+        ui.set_loupe_tile(Tile::default());
+        self.schedule_tile();
         ui.set_file_open(self.opened_file().is_some());
         match &self.preview {
             Some(pv) => {
                 ui.set_preview_width(pv.display.width() as f32);
                 ui.set_preview_height(pv.display.height() as f32);
+                ui.set_preview_scale(pv.display_scale as f32);
                 ui.set_preview(Image::from_rgb8(pv.display.clone()));
             }
             None => {
@@ -590,6 +692,7 @@ impl App {
                         let (w, h) = (pv.image.width(), pv.image.height());
                         app.preview = Some(pv);
                         app.editor.clear();
+                        app.ui().invoke_zoom_fit();
                         app.push_preview();
                         // No automatic detection here: in an ordinary picture the splitter
                         // finds "photos" that are not there.
@@ -659,6 +762,10 @@ impl App {
         }
         self.set_busy(true);
         self.set_status("Scanning preview…");
+        // The scan's frames appear on the canvas as they come in.
+        let ui = self.ui();
+        ui.invoke_zoom_fit();
+        ui.set_tile(Tile::default());
         self.worker.send(Command::Scan {
             settings: s,
             purpose: Purpose::Preview,
@@ -1305,6 +1412,23 @@ fn wire(ui: &MainWindow) {
             }
         });
     });
+    ui.on_view_changed(|zoom, x, y, w, h, density| {
+        with_app(|a| {
+            a.on_view(View {
+                zoom: zoom as f64,
+                area: Area {
+                    x: x as f64,
+                    y: y as f64,
+                    w: w as f64,
+                    h: h as f64,
+                },
+                density: density as f64,
+            })
+        });
+    });
+    ui.on_loupe_moved(|x, y, reach, density| {
+        with_app(|a| a.on_loupe(x as f64, y as f64, reach as f64, density as f64));
+    });
     ui.on_canvas_up(|| {
         with_app(|a| {
             a.ui().set_loupe_active(false);
@@ -1555,6 +1679,13 @@ fn main() -> Result<(), slint::PlatformError> {
         devices: Vec::new(),
         caps: Capabilities::default(),
         preview: None,
+        view: View {
+            zoom: 1.0,
+            area: Area::default(),
+            density: 1.0,
+        },
+        tile_timer: slint::Timer::default(),
+        tile_id: 0,
         editor: Editor::default(),
         results: Vec::new(),
         pages: Vec::new(),

@@ -29,7 +29,7 @@ up to 4800 dpi). Defaults are tuned for it.
 | `crates/hp-ocr` | `ocrs`/`rten` wrapper, model lookup (`$HYPERSCAN_MODELS`, `<exe>/../share/hyperscan/models`, XDG data dir, then models embedded at build time when `HYPERSCAN_BUNDLE_OCR=<dir>` is set; see `build.rs`) and download. |
 | `crates/hp-ml` | CPU neural models via `rten`: `inpaint` (LaMa, 512² windows), `colorize` (DDColor), `models` (registry, download with SHA-256 check, streaming zip extraction), `MlEnhancer` (implements `pipeline::Enhancer`). |
 | `crates/hp-cli` | Library: the command line (`hp_cli::run`), linked into the `hyperscan` binary. `split`, `restore`, `ocr`, `eval`, `eval-synth`, `fetch-models [ocr\|ai\|all]`, `devices`, `install-desktop [--remove]`. |
-| `crates/hp-app` | The `hyperscan` binary, the only one shipped: with arguments it runs `hp_cli::run`, without them the GUI. `ui/app.slint` (fluent-dark style), `main.rs` (state + wiring, app state in a thread_local `App`), `worker.rs` (scanner thread: SANE must stay on one thread), `editor.rs` (crop-box interaction, unit-tested), `settings.rs` (persisted JSON in `~/.config/hyperscan`). |
+| `crates/hp-app` | The `hyperscan` binary, the only one shipped: with arguments it runs `hp_cli::run`, without them the GUI. `ui/app.slint` (fluent-dark style), `main.rs` (state + wiring, app state in a thread_local `App`), `worker.rs` (scanner thread: SANE must stay on one thread), `editor.rs` (crop-box interaction, unit-tested), `tile.rs` (sharp cut-outs for the zoomed canvas), `settings.rs` (persisted JSON in `~/.config/hyperscan`). |
 
 ## Key conventions
 - Detections and crop boxes are `RotatedRect`s in **bed millimetres** (`ScanGeometry`
@@ -47,6 +47,15 @@ up to 4800 dpi). Defaults are tuned for it.
   exactly (`PhotoRegion.exact`, no inset), unrotated ones without resampling
   (`crop::snap_to_pixels`). The splitter never runs by itself on opened files, because it finds
   photos that are not there in ordinary pictures; "Detect photos" runs it.
+- Canvas zoom: `view-zoom` (relative to fitting the canvas) and `view-cx/cy` in `app.slint`;
+  boxes and pointer positions stay in preview-image pixels, so the editor knows nothing about it.
+  The canvas shows a copy of at most 1800 px (`DISPLAY_MAX`); when magnified beyond that,
+  `render_tile` (`src/tile.rs`) puts a full-resolution cut-out of the visible part on top once
+  the view rests for 80 ms, and the loupe gets its own on every move. Tiles are placed in image
+  coordinates, so a late one is never in the wrong place.
+- In Slint, a binding from the window or canvas size to anything in a layout (even a label's text)
+  is a binding loop that may panic. Set such values in `changed` callbacks (`compact`,
+  `zoom-label`).
 - Debug builds compile dependencies with opt-level 3 so image code stays usable.
 - Corner magnifier: the canvas shows a loupe (`Loupe` in `app.slint`) beside the pointer when it
   is on a box corner, while dragging a corner or drawing a box (`Editor::is_placing_point`), or
@@ -209,7 +218,7 @@ Wordmark: "HyperScan" semibold with the tagline "SCAN · SPLIT · RESTORE" lette
 - A manual repair brush in the GUI (paint damage, fill with LaMa); a glass-dust map from a
   blank-bed scan (dust on the glass sits at fixed bed positions).
 - Larger DDColor variant (needs our own ONNX export; the hosted one is the tiny 256² model).
-- Opened images: keep EXIF and ICC profiles in the crops, drag and drop, canvas zoom.
+- Opened images: keep EXIF and ICC profiles in the crops, drag and drop.
 - Automatic photo orientation (faces/horizon) to set `quarter_turns`.
 - Scanner hardware buttons (SANE sensor options) to trigger scans.
 - EXIF date-taken / description editing for archives.
