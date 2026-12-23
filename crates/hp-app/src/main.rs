@@ -4,6 +4,7 @@ mod editor;
 mod settings;
 mod tile;
 mod trash;
+mod update;
 mod window;
 mod worker;
 
@@ -30,6 +31,7 @@ use slint::{
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -182,6 +184,65 @@ fn tile_ui(tile: Option<(SharedPixelBuffer<Rgb8Pixel>, Area)>, k: f64) -> Tile {
         w: a.w as f32,
         h: a.h as f32,
     }
+}
+
+/// The update check (see `update.rs`). The returned timer keeps an app left open checking.
+fn start_update_check(ui: &MainWindow) -> Option<slint::Timer> {
+    let dir = dirs::config_dir()?.join("hyperscan");
+    let watch = Rc::new(RefCell::new(update::Watch::new(
+        dir.join("update.json"),
+        "singularity098/hyperscan",
+        "HyperScan",
+        env!("CARGO_PKG_VERSION"),
+    )));
+    let show = {
+        let ui = ui.as_weak();
+        let watch = watch.clone();
+        Rc::new(move || {
+            let Some(ui) = ui.upgrade() else { return };
+            let shown = watch.borrow_mut().shown();
+            ui.set_update_check(shown.check);
+            ui.set_update_dev(shown.dev);
+            ui.set_update_notice(shown.notice.into());
+        })
+    };
+    ui.on_set_update_check({
+        let (watch, show) = (watch.clone(), show.clone());
+        move |on| {
+            watch.borrow_mut().set_enabled(on);
+            show();
+        }
+    });
+    ui.on_set_update_dev({
+        let (watch, show) = (watch.clone(), show.clone());
+        move |dev| {
+            watch.borrow_mut().set_dev(dev);
+            show();
+        }
+    });
+    ui.on_open_update({
+        let watch = watch.clone();
+        move || open_path(Path::new(&watch.borrow().page_url()))
+    });
+    ui.on_dismiss_update({
+        let (watch, show) = (watch.clone(), show.clone());
+        move || {
+            watch.borrow_mut().dismiss();
+            show();
+        }
+    });
+    show();
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(5),
+        move || {
+            if watch.borrow_mut().tick() {
+                show();
+            }
+        },
+    );
+    Some(timer)
 }
 
 fn open_path(p: &Path) {
@@ -1560,7 +1621,15 @@ fn wire(ui: &MainWindow) {
             }
         });
     });
-    ui.set_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_version(
+        update::version_line(
+            env!("CARGO_PKG_VERSION"),
+            update::build(),
+            update::channel(),
+        )
+        .into(),
+    );
+    let _update_timer = start_update_check(ui);
     ui.on_open_page(|| open_path(Path::new("https://github.com/singularity098/HyperScan")));
     ui.on_open_output(|| {
         with_app(|a| {

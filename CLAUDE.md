@@ -205,8 +205,17 @@ GL/windowing libraries are `dlopen`ed), so the build host's glibc is the minimum
 ubuntu-24.04, glibc 2.39). `hyperscan install-desktop` writes a `.desktop` entry (from
 `packaging/hyperscan.desktop`, `Exec` set to the binary's path) and the SVG icon into
 `~/.local/share`. The `.github/workflows/ci.yml` workflow runs fmt, clippy, tests and the
-benchmarks, builds the binary, and publishes a `continuous` prerelease on every push to
-main. It uploads no Actions artifact (GitHub always zips those, wrapping the tar.gz in a zip). Tags `v*` create releases.
+benchmarks and builds the binary. Its release job then publishes (`.github/scripts/publish-release.sh`):
+every push to main replaces the files of the rolling `dev` pre-release, a `v*` tag matching the
+version makes a release, both with `build.json`. It uploads no Actions artifact (GitHub always zips
+those, wrapping the tar.gz in a zip).
+
+Versions and updates (owner, 2026-12-23): the version is in `Cargo.toml`, the build is the `ci.yml`
+run number (never rename the file: that restarts the count), the channel release, dev or local
+(`APP_BUILD`/`APP_CHANNEL` at compile time). `crates/hp-app/src/update.rs` has the About line and the
+daily update check of the chosen channel's `build.json` (off by default in local builds; choices in
+`update.json` beside the settings). It only notifies and links: never download or install. The same
+file is in the owner's other Rust apps. Never create a version tag or release without asking.
 
 Icon: `assets/hyperscan.svg` is the source ("Midnight Flatbed" v2: a dark flatbed on a dark
 rounded tile, lid raised with foam lines and hinge tabs, mm ruler ticks on the glass edge, two small

@@ -37,9 +37,11 @@ and saved as its own file.
 
 ## Install
 
-HyperScan is a single binary, `hyperscan`. Download `HyperScan-*-linux-x86_64.tar.gz` from
-the [continuous release](https://github.com/singularity098/HyperScan/releases/tag/continuous)
-and extract it somewhere permanent, for example `~/.local/bin`:
+HyperScan is a single binary, `hyperscan`. Download `HyperScan-*-linux-x86_64.tar.gz` (no
+GitHub account needed) from the
+[latest release](https://github.com/singularity098/HyperScan/releases/latest), or the
+[development build](https://github.com/singularity098/HyperScan/releases/tag/dev) of the newest
+code, and extract it somewhere permanent, for example `~/.local/bin`:
 
 ```bash
 tar -xzf HyperScan-*-linux-x86_64.tar.gz -C ~/.local/bin
@@ -59,6 +61,10 @@ Set `HYPERSCAN_WAYLAND=1` to run it as a native Wayland client instead.
 
 You need your distribution's SANE package (`sane`, `sane-backends` or `libsane1`). Check
 that your scanner shows up with `scanimage -L`.
+
+Once a day the app looks whether there's a newer build and shows a notice linking to its
+release page; turn that off, or include development builds, under **Updates** in the sidebar.
+It never downloads or installs anything.
 
 ## Tips for photo scanning
 

@@ -379,7 +379,7 @@ component AboutDialog inherits Rectangle {
                 }
             }
             Text { text: "HyperScan"; color: Theme.text; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
-            Text { text: "Version " + root.version; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+            Text { text: root.version; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
             Text { text: "Scan, split and restore photos and documents."; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
             Rectangle { height: 6px; }
             Rectangle { height: 1px; background: Theme.line; }
@@ -544,6 +544,15 @@ export component MainWindow inherits Window {
     // ---- About ---------------------------------------------------------------------------
     in property <string> version;
     property <bool> about-shown;
+
+    // ---- Updates --------------------------------------------------------------------------
+    in property <bool> update-check;
+    in property <bool> update-dev;
+    in property <string> update-notice;
+    callback set-update-check(bool);
+    callback set-update-dev(bool);
+    callback open-update();
+    callback dismiss-update();
     callback open-page();
 
     HorizontalLayout {
@@ -830,6 +839,17 @@ export component MainWindow inherits Window {
                                 text <=> root.name-pattern;
                                 edited => { root.settings-changed(); }
                             }
+                        }
+                        SectionTitle { text: "UPDATES"; }
+                        Switch {
+                            text: "Check once a day";
+                            checked: root.update-check;
+                            toggled => { root.set-update-check(self.checked); }
+                        }
+                        if root.update-check : Switch {
+                            text: "Include development builds";
+                            checked: root.update-dev;
+                            toggled => { root.set-update-dev(self.checked); }
                         }
                         HorizontalLayout {
                             alignment: center;
@@ -1390,6 +1410,29 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+        }
+    }
+
+    // A newer build is out.
+    if root.update-notice != "" && !root.about-shown : Rectangle {
+        width: update-row.preferred-width;
+        height: update-row.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 16px;
+        border-radius: 8px;
+        background: Theme.panel-2;
+        border-width: 1px;
+        border-color: Theme.accent;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #00000090;
+        TouchArea { }
+        update-row := HorizontalLayout {
+            padding: 8px;
+            padding-left: 16px;
+            spacing: 8px;
+            Text { text: root.update-notice; color: Theme.text; vertical-alignment: center; }
+            Button { text: "Open"; clicked => { root.open-update(); } }
+            Button { text: "Dismiss"; clicked => { root.dismiss-update(); } }
         }
     }
 

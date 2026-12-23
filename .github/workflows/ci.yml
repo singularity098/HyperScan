@@ -9,6 +9,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Which build this is: the run number, and release for a v* tag, else dev.
+  APP_BUILD: ${{ github.run_number }}
+  APP_CHANNEL: ${{ github.ref_type == 'tag' && 'release' || 'dev' }}
 
 jobs:
   check:
@@ -35,6 +38,9 @@ jobs:
   release:
     needs: check
     runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -49,17 +55,18 @@ jobs:
       - name: Build binary
         run: ./packaging/build-release.sh
       # No upload-artifact step: GitHub always zips Actions artifacts, which would wrap the
-      # tar.gz in a zip. The release assets below are the downloads.
-      - name: Publish continuous build
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      # tar.gz in a zip. The release assets below are the downloads: main replaces the files of the
+      # rolling "dev" pre-release, a v* tag makes a release.
+      - name: Publish
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_NAME: HyperScan
+          APP_NOTES: Extract the tar.gz and run hyperscan.
         run: |
-          gh release delete continuous --yes --cleanup-tag || true
-          gh release create continuous dist/HyperScan-* --prerelease --target "$GITHUB_SHA" \
-            --title "Continuous build" --notes "Latest build of main ($GITHUB_SHA). Download HyperScan-*-linux-x86_64.tar.gz, extract it and run hyperscan."
-      - name: Publish tagged release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" dist/HyperScan-* --title "HyperScan $GITHUB_REF_NAME" --generate-notes
+          APP_VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          export APP_VERSION
+          .github/scripts/publish-release.sh \
+            "Linux (x86_64)=dist/HyperScan-*.tar.gz" \
+            "Linux SHA-256=dist/HyperScan-*.sha256"
