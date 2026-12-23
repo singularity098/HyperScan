@@ -3,6 +3,7 @@
 mod editor;
 mod settings;
 mod tile;
+mod trash;
 mod window;
 mod worker;
 
@@ -95,6 +96,8 @@ struct ResultEntry {
     path: PathBuf,
     thumb: SharedPixelBuffer<Rgb8Pixel>,
     dpi: f64,
+    /// OCR text was saved beside it, as `.txt`.
+    has_text: bool,
 }
 
 struct App {
@@ -296,6 +299,7 @@ impl App {
         ui.set_magnifier(s.magnifier);
         ui.set_loupe_zoom(s.loupe_zoom.clamp(2.0, 16.0) as f32);
         ui.set_name_pattern(s.name_pattern.clone().into());
+        ui.set_strip_location(s.strip_location);
         self.push_caps();
     }
 
@@ -371,6 +375,7 @@ impl App {
         s.magnifier = ui.get_magnifier();
         s.loupe_zoom = ui.get_loupe_zoom() as f64;
         s.name_pattern = ui.get_name_pattern().to_string();
+        s.strip_location = ui.get_strip_location();
         if let Some(src) = self.caps.sources.get(ui.get_source_index() as usize) {
             s.source = src.clone();
         }
@@ -548,6 +553,11 @@ impl App {
         ui.set_loupe_tile(Tile::default());
         self.schedule_tile();
         ui.set_file_open(self.opened_file().is_some());
+        ui.set_file_has_location(
+            self.opened_file()
+                .and_then(|f| f.metadata.as_ref())
+                .is_some_and(|m| m.has_location()),
+        );
         match &self.preview {
             Some(pv) => {
                 ui.set_preview_width(pv.display.width() as f32);
@@ -929,7 +939,14 @@ impl App {
     /// pixels. Without boxes, the whole image.
     fn process_file(&mut self) {
         let Some(pv) = &self.preview else { return };
-        let Some(file) = pv.file.clone() else { return };
+        let Some(mut file) = pv.file.clone() else {
+            return;
+        };
+        if self.settings.strip_location {
+            file.metadata = file
+                .metadata
+                .and_then(|m| m.without_location().map(Arc::new));
+        }
         let (img, geo) = (pv.image.clone(), pv.geo);
         let (w, h) = (img.width() as f64, img.height() as f64);
         let mut regions: Vec<PhotoRegion> = self
@@ -1024,7 +1041,12 @@ impl App {
                         let batch: Vec<ResultEntry> = paths
                             .into_iter()
                             .zip(thumbs)
-                            .map(|(path, thumb)| ResultEntry { path, thumb, dpi })
+                            .map(|(path, thumb)| ResultEntry {
+                                path,
+                                thumb,
+                                dpi,
+                                has_text: false,
+                            })
                             .collect();
                         app.results.splice(0..0, batch);
                         app.push_results();
@@ -1119,6 +1141,7 @@ impl App {
                             path: PathBuf::new(),
                             thumb: t,
                             dpi,
+                            has_text: false,
                         },
                     );
                     app.push_results();
@@ -1130,10 +1153,11 @@ impl App {
                 });
             } else {
                 let saved = save_all(std::slice::from_ref(&page), &dir, &naming, &stamp(), &opts);
+                let mut has_text = false;
                 if let (Ok(paths), Some(w)) = (&saved, &words)
                     && let Some(p) = paths.first()
                 {
-                    let _ = std::fs::write(p.with_extension("txt"), &w.text);
+                    has_text = std::fs::write(p.with_extension("txt"), &w.text).is_ok();
                 }
                 post(move |app| {
                     if idle_after {
@@ -1149,6 +1173,7 @@ impl App {
                                         path: p,
                                         thumb: t.clone(),
                                         dpi,
+                                        has_text,
                                     },
                                 );
                             }
@@ -1266,17 +1291,42 @@ impl App {
         });
     }
 
+    /// Take a result off the list. A saved image goes to the trash; a PDF stays where it is,
+    /// since it may hold other pages.
     fn delete_result(&mut self, i: usize) {
-        if i >= self.results.len() {
+        let Some(r) = self.results.get(i) else { return };
+        let (path, has_text) = (r.path.clone(), r.has_text);
+        if path.as_os_str().is_empty() || path.extension().is_some_and(|e| e == "pdf") {
+            self.results.remove(i);
+            self.push_results();
             return;
         }
-        let r = self.results.remove(i);
-        if !r.path.as_os_str().is_empty() && r.path.extension().is_some_and(|e| e != "pdf") {
-            let _ = std::fs::remove_file(&r.path);
-            let _ = std::fs::remove_file(r.path.with_extension("txt"));
-            self.set_status(format!("Deleted {}", r.path.display()));
-        }
-        self.push_results();
+        std::thread::spawn(move || {
+            let res = trash::trash(&path);
+            if res.is_ok() && has_text {
+                let _ = trash::trash(&path.with_extension("txt"));
+            }
+            post(move |app| {
+                let gone = match &res {
+                    Ok(()) => {
+                        app.set_status(format!("Moved {} to the trash", path.display()));
+                        true
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        app.set_status(format!("{} was gone already", path.display()));
+                        true
+                    }
+                    Err(e) => {
+                        app.set_status(format!("Could not move it to the trash: {e}"));
+                        false
+                    }
+                };
+                if gone {
+                    app.results.retain(|r| r.path != path);
+                    app.push_results();
+                }
+            });
+        });
     }
 }
 

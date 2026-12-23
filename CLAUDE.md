@@ -29,7 +29,7 @@ up to 4800 dpi). Defaults are tuned for it.
 | `crates/hp-ocr` | `ocrs`/`rten` wrapper, model lookup (`$HYPERSCAN_MODELS`, `<exe>/../share/hyperscan/models`, XDG data dir, then models embedded at build time when `HYPERSCAN_BUNDLE_OCR=<dir>` is set; see `build.rs`) and download. |
 | `crates/hp-ml` | CPU neural models via `rten`: `inpaint` (LaMa, 512² windows), `colorize` (DDColor), `models` (registry, download with SHA-256 check, streaming zip extraction), `MlEnhancer` (implements `pipeline::Enhancer`). |
 | `crates/hp-cli` | Library: the command line (`hp_cli::run`), linked into the `hyperscan` binary. `split`, `restore`, `ocr`, `eval`, `eval-synth`, `fetch-models [ocr\|ai\|all]`, `devices`, `install-desktop [--remove]`. |
-| `crates/hp-app` | The `hyperscan` binary, the only one shipped: with arguments it runs `hp_cli::run`, without them the GUI. `ui/app.slint` (fluent-dark style), `main.rs` (state + wiring, app state in a thread_local `App`), `worker.rs` (scanner thread: SANE must stay on one thread), `editor.rs` (crop-box interaction, unit-tested), `tile.rs` (sharp cut-outs for the zoomed canvas), `settings.rs` (persisted JSON in `~/.config/hyperscan`). |
+| `crates/hp-app` | The `hyperscan` binary, the only one shipped: with arguments it runs `hp_cli::run`, without them the GUI. `ui/app.slint` (fluent-dark style), `main.rs` (state + wiring, app state in a thread_local `App`), `worker.rs` (scanner thread: SANE must stay on one thread), `editor.rs` (crop-box interaction, unit-tested), `tile.rs` (sharp cut-outs for the zoomed canvas), `trash.rs` (freedesktop trash; own code, since the `trash` crate is unmaintained), `settings.rs` (persisted JSON in `~/.config/hyperscan`). |
 
 ## Key conventions
 - Detections and crop boxes are `RotatedRect`s in **bed millimetres** (`ScanGeometry`
@@ -53,6 +53,8 @@ up to 4800 dpi). Defaults are tuned for it.
   allowed tags must not describe the original's pixels. A profile is only written if its colour
   space matches the output (RGB/grey). TIFF gets a new main directory appended, JPEG XL a
   container with an EXIF box (`zune-jpegxl` cannot write profiles).
+- Dropped files arrive as winit events in `window.rs` (X11/XWayland only; winit 0.30 has no
+  drag and drop on native Wayland).
 - Canvas zoom: `view-zoom` (relative to fitting the canvas) and `view-cx/cy` in `app.slint`;
   boxes and pointer positions stay in preview-image pixels, so the editor knows nothing about it.
   The canvas shows a copy of at most 1800 px (`DISPLAY_MAX`); when magnified beyond that,
@@ -226,7 +228,7 @@ Wordmark: "HyperScan" semibold with the tagline "SCAN · SPLIT · RESTORE" lette
 - A manual repair brush in the GUI (paint damage, fill with LaMa); a glass-dust map from a
   blank-bed scan (dust on the glass sits at fixed bed positions).
 - Larger DDColor variant (needs our own ONNX export; the hosted one is the tiny 256² model).
-- Opened images: drag and drop; XMP/IPTC in the crops; convert to sRGB for formats that cannot
+- Opened images: XMP/IPTC in the crops; convert to sRGB for formats that cannot
   hold a profile (JPEG XL, PDF, BMP).
 - Automatic photo orientation (faces/horizon) to set `quarter_turns`.
 - Scanner hardware buttons (SANE sensor options) to trigger scans.

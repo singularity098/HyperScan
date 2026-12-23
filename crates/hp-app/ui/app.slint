@@ -448,6 +448,7 @@ export component MainWindow inherits Window {
     in-out property <float> jpeg-quality: 95;
     in-out property <string> name-pattern;
     in-out property <bool> high-bit-depth;
+    in-out property <bool> strip-location;
 
     // ---- Preview / editing --------------------------------------------------------------
     in property <image> preview;
@@ -468,6 +469,9 @@ export component MainWindow inherits Window {
     in property <bool> has-selection;
     // The canvas shows an opened image file, not a preview scan.
     in property <bool> file-open;
+    in property <bool> file-has-location;
+    // A file is being dragged over the window.
+    in property <bool> drop-hover;
     // Short toolbar labels: the full ones need about 1330 px. Set in callbacks because a
     // binding on the width would be a loop (the labels take part in the window's layout).
     property <bool> compact;
@@ -815,6 +819,11 @@ export component MainWindow inherits Window {
                             enabled: !root.file-open;
                             toggled => { root.settings-changed(); }
                         }
+                        if root.file-open : Switch {
+                            text: root.file-has-location ? "Remove location (GPS) from crops" : "Remove location (none in this file)";
+                            checked <=> root.strip-location;
+                            toggled => { root.settings-changed(); }
+                        }
                         Field {
                             label: "File names  ({date} {time} {n} {name})";
                             LineEdit {
@@ -1056,7 +1065,7 @@ export component MainWindow inherits Window {
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: "Or press Open image… to crop a picture you already have.";
+                        text: "Or drop a picture here, or press Open image…, to crop one you already have.";
                         color: Theme.muted;
                         horizontal-alignment: center;
                     }
@@ -1256,6 +1265,18 @@ export component MainWindow inherits Window {
                     }
                     // The release goes elsewhere if the focus moved while Space was down.
                     changed has-focus => { canvas.space-held = false; }
+                }
+
+                if root.drop-hover && !root.busy : Rectangle {
+                    background: #0c0e12c0;
+                    border-width: 3px;
+                    border-color: Theme.accent;
+                    Text {
+                        text: "Drop to open";
+                        color: Theme.text;
+                        font-size: 22px;
+                        font-weight: 600;
+                    }
                 }
 
                 if root.busy : Rectangle {

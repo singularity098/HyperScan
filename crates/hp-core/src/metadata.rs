@@ -243,6 +243,20 @@ impl Metadata {
         (m != Self::default()).then_some(m)
     }
 
+    /// Whether it says where the photo was taken.
+    pub fn has_location(&self) -> bool {
+        !self.gps.is_empty()
+    }
+
+    /// Everything but the place. `None` if nothing else is left.
+    pub fn without_location(&self) -> Option<Self> {
+        let m = Self {
+            gps: Vec::new(),
+            ..self.clone()
+        };
+        (m != Self::default()).then_some(m)
+    }
+
     fn has_exif(&self) -> bool {
         !(self.main.is_empty() && self.exif.is_empty() && self.gps.is_empty())
     }
@@ -410,6 +424,23 @@ pub(crate) mod tests {
         );
         // Nothing gets lost the second time round.
         assert_eq!(Metadata::new(Some(&out), None).unwrap(), m);
+    }
+
+    #[test]
+    fn location_can_be_removed() {
+        let m = Metadata::new(Some(&camera_exif()), None).unwrap();
+        assert!(m.has_location());
+        let m = m.without_location().unwrap();
+        let out = m.exif(&DynamicImage::new_rgb8(4, 4), 300.0).unwrap();
+        let back = Metadata::new(Some(&out), None).unwrap();
+        assert!(!back.has_location() && !back.exif.is_empty());
+        let r = Reader::new(&out).unwrap();
+        assert_eq!(r.sub(r.u32(4).unwrap() as usize, GPS_IFD), None);
+        let only_place = Metadata {
+            gps: vec![text(1, "N")],
+            ..Default::default()
+        };
+        assert_eq!(only_place.without_location(), None);
     }
 
     #[test]

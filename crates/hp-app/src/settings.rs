@@ -48,6 +48,8 @@ pub struct Settings {
     pub output_dir: PathBuf,
     /// Folder of the last opened image, where the file dialog starts.
     pub open_dir: PathBuf,
+    /// Leave the GPS location of opened images out of their crops.
+    pub strip_location: bool,
     pub photo_format: ImageFormat,
     pub doc_format: ImageFormat,
     pub jpeg_quality: u8,
@@ -101,6 +103,7 @@ impl Default for Settings {
             ocr: true,
             output_dir: pictures.join("HyperScan"),
             open_dir: pictures,
+            strip_location: false,
             photo_format: ImageFormat::Jpeg,
             doc_format: ImageFormat::Pdf,
             jpeg_quality: 95,

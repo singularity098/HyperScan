@@ -82,7 +82,8 @@ that your scanner shows up with `scanimage -L`.
 
 ## Cropping an image file
 
-**Open image…** in the toolbar puts a JPEG, PNG, TIFF, WebP or BMP file on the canvas.
+**Open image…** in the toolbar puts a JPEG, PNG, TIFF, WebP or BMP file on the canvas. So does
+dropping one on the window (except with `HYPERSCAN_WAYLAND=1`).
 
 - Draw as many boxes as you like and press **Save crops**. Each box becomes its own file in the
   output folder; without boxes, the whole image is saved. The original is never changed.
@@ -94,13 +95,15 @@ that your scanner shows up with `scanimage -L`.
 - `{name}` in the file name pattern is the name of the opened file (`document` for PDFs of
   several pages).
 - Crops keep the photo's EXIF data (date taken, camera, description, **and the GPS location**
-  if there is one) and its colour profile. Orientation and size are updated; the thumbnail and
+  if there is one, unless **Remove location** is on) and its colour profile. Orientation and size are updated; the thumbnail and
   maker notes are left out, since they can show what you cropped away. PDF and BMP files cannot
   hold any of this, and JPEG XL files get the EXIF data but no profile. XMP and IPTC data is not
   carried over.
 - Transparent areas become white.
 
 **Preview** or **Close image** goes back to the scanner.
+
+- Under a saved result, ⟳ rotates the file and ✕ moves it to the trash.
 
 ## Command line
 
@@ -115,9 +118,11 @@ hyperscan devices                                              # list scanners
 hyperscan install-desktop --remove                             # remove the menu entry
 ```
 
-`split` and `restore` keep EXIF data and colour profiles, as described above. They also take `--dust off|light|normal|strong`, `--ai-fill`, `--colorize`,
-`--format jpg|png|tif|jxl|webp|bmp` and `--quality`. `split --overlay` writes an image of
-what it found, and `restore --show-defects` marks the defects it removed in red.
+`split` and `restore` keep EXIF data and colour profiles, as described above.
+`--strip-location` leaves the GPS location out. They also take `--dust
+off|light|normal|strong`, `--ai-fill`, `--colorize`, `--format jpg|png|tif|jxl|webp|bmp` and
+`--quality`. `split --overlay` writes an image of what it found, and `restore
+--show-defects` marks the defects it removed in red.
 
 ## Building
 

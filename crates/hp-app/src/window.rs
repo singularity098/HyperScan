@@ -115,12 +115,28 @@ pub fn restore(ui: &crate::MainWindow) {
         });
     });
 
-    ui.window().on_winit_window_event(|w, e| {
+    let weak = ui.as_weak();
+    ui.window().on_winit_window_event(move |w, e| {
         use slint::winit_030::EventResult;
         use winit::event::WindowEvent;
         if matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
             let scale = w.scale_factor();
             w.with_winit_window(|w| note(w, scale));
+        }
+        // Files dragged in from a file manager (X11 and XWayland; winit has no support for
+        // it on native Wayland). Several files come as one event each.
+        let hover = match e {
+            WindowEvent::HoveredFile(_) => Some(true),
+            WindowEvent::HoveredFileCancelled => Some(false),
+            WindowEvent::DroppedFile(path) => {
+                let path = path.clone();
+                crate::post(move |a| a.open_file(path));
+                Some(false)
+            }
+            _ => None,
+        };
+        if let (Some(hover), Some(ui)) = (hover, weak.upgrade()) {
+            ui.set_drop_hover(hover);
         }
         EventResult::Propagate
     });

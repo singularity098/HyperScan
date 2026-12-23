@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use hp_core::color::ColorPreset;
 use hp_core::eval::Evaluator;
 use hp_core::export::{ExportOptions, ImageFormat};
+use hp_core::metadata::Metadata;
 use hp_core::open::open_image;
 use hp_core::pipeline::{
     Naming, PhotoOutput, PhotoRegion, Stamp, enhance_photo, extract_photos_with, save_all,
@@ -16,6 +17,7 @@ use hp_core::{BackgroundHint, DetectParams, RotatedRect, ScanGeometry, detect_ph
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Parser)]
 #[command(
@@ -97,9 +99,21 @@ struct RestoreArgs {
     /// Colourise black-and-white photos with DDColor (needs `fetch-models ai`).
     #[arg(long)]
     colorize: bool,
+    /// Leave the GPS location out of the written files.
+    #[arg(long)]
+    strip_location: bool,
 }
 
 impl RestoreArgs {
+    /// What the output files take over from an input file's metadata.
+    fn metadata(&self, m: Option<Arc<Metadata>>) -> Option<Arc<Metadata>> {
+        if self.strip_location {
+            m?.without_location().map(Arc::new)
+        } else {
+            m
+        }
+    }
+
     fn enhancer(&self) -> Result<hp_ml::MlEnhancer> {
         let e = hp_ml::MlEnhancer::load(self.ai_fill, self.colorize);
         if (self.ai_fill && e.inpainter.is_none()) || (self.colorize && e.colorizer.is_none()) {
@@ -354,7 +368,7 @@ where
             for input in inputs {
                 let opened =
                     open_image(&input).with_context(|| format!("reading {}", input.display()))?;
-                let (img, metadata) = (opened.image, opened.metadata);
+                let (img, metadata) = (opened.image, restore.metadata(opened.metadata));
                 let dpi = opened.dpi.unwrap_or(dpi);
                 let geo = ScanGeometry::new(dpi);
                 let t = std::time::Instant::now();
@@ -447,7 +461,7 @@ where
             for input in inputs {
                 let opened =
                     open_image(&input).with_context(|| format!("reading {}", input.display()))?;
-                let (img, metadata) = (opened.image, opened.metadata);
+                let (img, metadata) = (opened.image, restore.metadata(opened.metadata));
                 let dpi = opened.dpi.unwrap_or(dpi);
                 let stem = input
                     .file_stem()
