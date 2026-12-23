@@ -1330,35 +1330,37 @@ export component MainWindow inherits Window {
                                 background: rta.has-hover ? Theme.panel-2 : Theme.bg;
                                 rta := TouchArea {
                                     double-clicked => { root.result-open(i); }
-                                }
-                                VerticalLayout {
-                                    padding: 6px;
-                                    spacing: 4px;
-                                    Image {
-                                        source: r.image;
-                                        image-fit: contain;
-                                        vertical-stretch: 1;
-                                    }
-                                    HorizontalLayout {
-                                        Text {
-                                            text: r.label;
-                                            color: Theme.muted;
-                                            font-size: 10px;
-                                            overflow: elide;
-                                            horizontal-stretch: 1;
-                                            vertical-alignment: center;
+                                    // Inside the touch area: buttons beside it would end its hover, and with it
+                                    // themselves, as soon as the pointer reached them.
+                                    VerticalLayout {
+                                        padding: 6px;
+                                        spacing: 4px;
+                                        Image {
+                                            source: r.image;
+                                            image-fit: contain;
+                                            vertical-stretch: 1;
                                         }
-                                        if rta.has-hover : ToolButton {
-                                            text: "⟳";
-                                            height: 20px;
-                                            min-width: 20px;
-                                            clicked => { root.result-rotate(i); }
-                                        }
-                                        if rta.has-hover : ToolButton {
-                                            text: "✕";
-                                            height: 20px;
-                                            min-width: 20px;
-                                            clicked => { root.result-delete(i); }
+                                        HorizontalLayout {
+                                            Text {
+                                                text: r.label;
+                                                color: Theme.muted;
+                                                font-size: 10px;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                                vertical-alignment: center;
+                                            }
+                                            if rta.has-hover : ToolButton {
+                                                text: "⟳";
+                                                height: 20px;
+                                                min-width: 20px;
+                                                clicked => { root.result-rotate(i); }
+                                            }
+                                            if rta.has-hover : ToolButton {
+                                                text: "✕";
+                                                height: 20px;
+                                                min-width: 20px;
+                                                clicked => { root.result-delete(i); }
+                                            }
                                         }
                                     }
                                 }

@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use hp_core::color::ColorPreset;
 use hp_core::eval::Evaluator;
 use hp_core::export::{ExportOptions, ImageFormat};
-use hp_core::open::file_dpi;
+use hp_core::open::open_image;
 use hp_core::pipeline::{
     Naming, PhotoOutput, PhotoRegion, Stamp, enhance_photo, extract_photos_with, save_all,
 };
@@ -352,9 +352,10 @@ where
                 ..Default::default()
             };
             for input in inputs {
-                let img =
-                    image::open(&input).with_context(|| format!("reading {}", input.display()))?;
-                let dpi = file_dpi(&input).unwrap_or(dpi);
+                let opened =
+                    open_image(&input).with_context(|| format!("reading {}", input.display()))?;
+                let (img, metadata) = (opened.image, opened.metadata);
+                let dpi = opened.dpi.unwrap_or(dpi);
                 let geo = ScanGeometry::new(dpi);
                 let t = std::time::Instant::now();
                 let rep = detect_photos(&img, geo, &params);
@@ -416,6 +417,7 @@ where
                         format: fmt,
                         jpeg_quality: quality,
                         dpi,
+                        metadata,
                     },
                 )?;
                 for p in saved {
@@ -443,9 +445,10 @@ where
             };
             std::fs::create_dir_all(&out)?;
             for input in inputs {
-                let img =
-                    image::open(&input).with_context(|| format!("reading {}", input.display()))?;
-                let dpi = file_dpi(&input).unwrap_or(dpi);
+                let opened =
+                    open_image(&input).with_context(|| format!("reading {}", input.display()))?;
+                let (img, metadata) = (opened.image, opened.metadata);
+                let dpi = opened.dpi.unwrap_or(dpi);
                 let stem = input
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -466,6 +469,7 @@ where
                         format: fmt,
                         jpeg_quality: quality,
                         dpi,
+                        metadata,
                     },
                 )?;
                 log::info!(
@@ -583,6 +587,7 @@ where
                         format: ImageFormat::Pdf,
                         jpeg_quality: 85,
                         dpi,
+                        metadata: None,
                     },
                     "OCR",
                 )?;

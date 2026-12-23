@@ -24,7 +24,7 @@ up to 4800 dpi). Defaults are tuned for it.
 ## Layout
 | Crate | Purpose |
 |---|---|
-| `crates/hp-core` | All image processing, no GUI or scanner deps. `detect` (photo splitter), `crop` (rotated extraction, keeps 8/16-bit), `color` (presets, `is_monochrome`), `restore` (dust & scratch removal), `document` (deskew/whiten/Sauvola), `export` (all formats), `pdf` (minimal writer + invisible OCR text layer), `pipeline` (shared extract/enhance/name/save, `Enhancer` hook for neural steps), `synth` (synthetic scenes with ground truth), `synth_dust` (synthetic dusty prints + scoring), `eval` (scoring), `open` (image files as input: EXIF orientation, transparency, dpi), `geom`, `raster`. |
+| `crates/hp-core` | All image processing, no GUI or scanner deps. `detect` (photo splitter), `crop` (rotated extraction, keeps 8/16-bit), `color` (presets, `is_monochrome`), `restore` (dust & scratch removal), `document` (deskew/whiten/Sauvola), `export` (all formats), `pdf` (minimal writer + invisible OCR text layer), `pipeline` (shared extract/enhance/name/save, `Enhancer` hook for neural steps), `synth` (synthetic scenes with ground truth), `synth_dust` (synthetic dusty prints + scoring), `eval` (scoring), `open` (image files as input: EXIF orientation, transparency, dpi), `metadata` (EXIF and ICC profile from input to output files), `geom`, `raster`. |
 | `crates/hp-scan` | `Backend`/`Device` traits; `sane` (FFI via libloading), `mock` (demo scanners `mock:photos`, `mock:documents`). |
 | `crates/hp-ocr` | `ocrs`/`rten` wrapper, model lookup (`$HYPERSCAN_MODELS`, `<exe>/../share/hyperscan/models`, XDG data dir, then models embedded at build time when `HYPERSCAN_BUNDLE_OCR=<dir>` is set; see `build.rs`) and download. |
 | `crates/hp-ml` | CPU neural models via `rten`: `inpaint` (LaMa, 512² windows), `colorize` (DDColor), `models` (registry, download with SHA-256 check, streaming zip extraction), `MlEnhancer` (implements `pipeline::Enhancer`). |
@@ -47,6 +47,12 @@ up to 4800 dpi). Defaults are tuned for it.
   exactly (`PhotoRegion.exact`, no inset), unrotated ones without resampling
   (`crop::snap_to_pixels`). The splitter never runs by itself on opened files, because it finds
   photos that are not there in ordinary pictures; "Detect photos" runs it.
+- Metadata of opened files goes to their crops through `ExportOptions.metadata` (scans have none).
+  `metadata.rs` rebuilds the EXIF block from an allowlist instead of copying it: orientation is
+  already applied, and the thumbnail and maker notes could show what was cropped away. New
+  allowed tags must not describe the original's pixels. A profile is only written if its colour
+  space matches the output (RGB/grey). TIFF gets a new main directory appended, JPEG XL a
+  container with an EXIF box (`zune-jpegxl` cannot write profiles).
 - Canvas zoom: `view-zoom` (relative to fitting the canvas) and `view-cx/cy` in `app.slint`;
   boxes and pointer positions stay in preview-image pixels, so the editor knows nothing about it.
   The canvas shows a copy of at most 1800 px (`DISPLAY_MAX`); when magnified beyond that,
@@ -56,6 +62,8 @@ up to 4800 dpi). Defaults are tuned for it.
 - In Slint, a binding from the window or canvas size to anything in a layout (even a label's text)
   is a binding loop that may panic. Set such values in `changed` callbacks (`compact`,
   `zoom-label`).
+- Controls shown on hover go inside the `TouchArea` whose `has-hover` shows them. Beside it, they
+  end the hover, and vanish, as soon as the pointer reaches them.
 - Debug builds compile dependencies with opt-level 3 so image code stays usable.
 - Corner magnifier: the canvas shows a loupe (`Loupe` in `app.slint`) beside the pointer when it
   is on a box corner, while dragging a corner or drawing a box (`Editor::is_placing_point`), or
@@ -218,7 +226,8 @@ Wordmark: "HyperScan" semibold with the tagline "SCAN · SPLIT · RESTORE" lette
 - A manual repair brush in the GUI (paint damage, fill with LaMa); a glass-dust map from a
   blank-bed scan (dust on the glass sits at fixed bed positions).
 - Larger DDColor variant (needs our own ONNX export; the hosted one is the tiny 256² model).
-- Opened images: keep EXIF and ICC profiles in the crops, drag and drop.
+- Opened images: drag and drop; XMP/IPTC in the crops; convert to sRGB for formats that cannot
+  hold a profile (JPEG XL, PDF, BMP).
 - Automatic photo orientation (faces/horizon) to set `quarter_turns`.
 - Scanner hardware buttons (SANE sensor options) to trigger scans.
 - EXIF date-taken / description editing for archives.

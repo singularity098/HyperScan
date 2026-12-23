@@ -214,6 +214,7 @@ pub mod presets {
                 format: ImageFormat::Jpeg,
                 jpeg_quality: 95,
                 dpi: 600.0,
+                metadata: None,
             },
         )
     }
@@ -225,6 +226,7 @@ pub mod presets {
                 format: ImageFormat::Tiff,
                 jpeg_quality: 95,
                 dpi: 1200.0,
+                metadata: None,
             },
         )
     }
@@ -236,6 +238,7 @@ pub mod presets {
                 format: ImageFormat::Pdf,
                 jpeg_quality: 85,
                 dpi: 300.0,
+                metadata: None,
             },
         )
     }

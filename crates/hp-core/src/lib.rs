@@ -8,6 +8,7 @@ pub mod document;
 pub mod eval;
 pub mod export;
 pub mod geom;
+pub mod metadata;
 pub mod open;
 pub mod pdf;
 pub mod pipeline;

@@ -93,8 +93,12 @@ that your scanner shows up with `scanimage -L`.
   page, with OCR, and can be combined with other pages in one PDF.
 - `{name}` in the file name pattern is the name of the opened file (`document` for PDFs of
   several pages).
-- Transparent areas become white, and metadata such as the date taken and embedded colour
-  profiles is not carried over.
+- Crops keep the photo's EXIF data (date taken, camera, description, **and the GPS location**
+  if there is one) and its colour profile. Orientation and size are updated; the thumbnail and
+  maker notes are left out, since they can show what you cropped away. PDF and BMP files cannot
+  hold any of this, and JPEG XL files get the EXIF data but no profile. XMP and IPTC data is not
+  carried over.
+- Transparent areas become white.
 
 **Preview** or **Close image** goes back to the scanner.
 
@@ -111,7 +115,7 @@ hyperscan devices                                              # list scanners
 hyperscan install-desktop --remove                             # remove the menu entry
 ```
 
-`split` and `restore` also take `--dust off|light|normal|strong`, `--ai-fill`, `--colorize`,
+`split` and `restore` keep EXIF data and colour profiles, as described above. They also take `--dust off|light|normal|strong`, `--ai-fill`, `--colorize`,
 `--format jpg|png|tif|jxl|webp|bmp` and `--quality`. `split --overlay` writes an image of
 what it found, and `restore --show-defects` marks the defects it removed in red.
 

@@ -10,6 +10,7 @@ use editor::{CropBox, Editor, rotate_handle};
 use hp_core::color::ColorPreset;
 use hp_core::document::{DocColorMode, DocParams};
 use hp_core::export::{ExportOptions, ImageFormat};
+use hp_core::metadata::Metadata;
 use hp_core::open::{EXTENSIONS, open_image};
 use hp_core::pdf::TextWord;
 use hp_core::pipeline::{
@@ -69,6 +70,8 @@ struct OpenFile {
     stem: String,
     /// Resolution stored in the file, passed on to its crops.
     dpi: Option<f64>,
+    /// Date taken, colour profile and so on, passed on too.
+    metadata: Option<Arc<Metadata>>,
 }
 
 /// The part of the canvas image on screen.
@@ -682,6 +685,7 @@ impl App {
                             .to_string_lossy()
                             .to_string(),
                         dpi: o.dpi,
+                        metadata: o.metadata,
                     }),
                 }
             });
@@ -876,7 +880,7 @@ impl App {
                 Mode::Photos => self.process_photos(r),
                 Mode::Documents => {
                     let dpi = r.dpi;
-                    self.process_page(dpi, "document".into(), false, move || r.image);
+                    self.process_page(dpi, "document".into(), None, false, move || r.image);
                 }
             },
         }
@@ -891,7 +895,8 @@ impl App {
         let auto = self.settings.auto_detect;
         let params = self.detect_params();
         self.set_status("Finding edges and saving photos…");
-        self.save_photos(Arc::new(r.image), geo, r.dpi, "photo".into(), move |img| {
+        let img = Arc::new(r.image);
+        self.save_photos(img, geo, r.dpi, "photo".into(), None, move |img| {
             // Re-detect on the full-resolution scan to refine edges of untouched boxes.
             if !boxes.is_empty() {
                 let rep = detect_photos(img, geo, &params);
@@ -959,11 +964,11 @@ impl App {
                     .filter(|_| self.settings.photo_format != ImageFormat::Pdf)
                     .unwrap_or(geo.dpi);
                 self.set_status("Saving…");
-                self.save_photos(img, geo, dpi, file.stem, move |_| regions);
+                self.save_photos(img, geo, dpi, file.stem, file.metadata, move |_| regions);
             }
             Mode::Documents => {
                 let r = regions.swap_remove(0);
-                self.process_page(geo.dpi, file.stem, true, move || {
+                self.process_page(geo.dpi, file.stem, file.metadata, true, move || {
                     crop::rotate_quarter(&crop::extract(&img, geo, &r.rect, 0.0), r.quarter_turns)
                 });
             }
@@ -979,6 +984,7 @@ impl App {
         geo: ScanGeometry,
         dpi: f64,
         label: String,
+        metadata: Option<Arc<Metadata>>,
         find_regions: impl FnOnce(&DynamicImage) -> Vec<PhotoRegion> + Send + 'static,
     ) {
         let out = PhotoOutput {
@@ -997,6 +1003,7 @@ impl App {
             format: self.settings.photo_format,
             jpeg_quality: self.settings.jpeg_quality,
             dpi,
+            metadata,
         };
         self.busy = true;
         std::thread::spawn(move || {
@@ -1067,6 +1074,7 @@ impl App {
         &mut self,
         dpi: f64,
         label: String,
+        metadata: Option<Arc<Metadata>>,
         idle_after: bool,
         load: impl FnOnce() -> DynamicImage + Send + 'static,
     ) {
@@ -1090,6 +1098,7 @@ impl App {
             format: fmt,
             jpeg_quality: self.settings.jpeg_quality,
             dpi,
+            metadata,
         };
         self.set_status("Cleaning up page…");
         std::thread::spawn(move || {
@@ -1175,6 +1184,7 @@ impl App {
                     format: ImageFormat::Pdf,
                     jpeg_quality: q,
                     dpi,
+                    metadata: None,
                 },
                 "Scanned document",
             )
@@ -1231,19 +1241,19 @@ impl App {
         if fmt == ImageFormat::Pdf {
             return;
         }
-        let opts = ExportOptions {
+        let mut opts = ExportOptions {
             format: fmt,
             jpeg_quality: self.settings.jpeg_quality,
             dpi: r.dpi,
+            metadata: None,
         };
         std::thread::spawn(move || {
-            let res = image::open(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|img| {
-                    let rot = img.rotate90();
-                    hp_core::export::save(&rot, &path, &opts).map_err(|e| e.to_string())?;
-                    Ok(thumb(&rot))
-                });
+            let res = open_image(&path).map_err(|e| e.to_string()).and_then(|o| {
+                let rot = o.image.rotate90();
+                opts.metadata = o.metadata;
+                hp_core::export::save(&rot, &path, &opts).map_err(|e| e.to_string())?;
+                Ok(thumb(&rot))
+            });
             post(move |app| match res {
                 Ok(t) => {
                     if let Some(r) = app.results.iter_mut().find(|r| r.path == path) {

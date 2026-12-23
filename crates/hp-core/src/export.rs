@@ -1,10 +1,13 @@
 //! Saving images in the supported formats, with resolution metadata where the format allows.
 
+use crate::metadata::Metadata;
 use crate::pdf::{self, Page, PageImage, TextWord};
 use image::{DynamicImage, ImageEncoder, codecs::jpeg::JpegEncoder};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
@@ -86,6 +89,10 @@ pub struct ExportOptions {
     pub format: ImageFormat,
     pub jpeg_quality: u8,
     pub dpi: f64,
+    /// Date taken, colour profile and so on, from the file the image was made from. PDF and BMP
+    /// cannot hold it, JPEG XL only the EXIF part.
+    #[serde(skip)]
+    pub metadata: Option<Arc<Metadata>>,
 }
 
 impl Default for ExportOptions {
@@ -94,6 +101,7 @@ impl Default for ExportOptions {
             format: ImageFormat::Jpeg,
             jpeg_quality: 92,
             dpi: 300.0,
+            metadata: None,
         }
     }
 }
@@ -122,9 +130,27 @@ fn is_16(img: &DynamicImage) -> bool {
 }
 
 pub fn encode_jpeg(img: &DynamicImage, quality: u8, dpi: f64) -> Result<Vec<u8>, ExportError> {
+    encode_jpeg_with(img, quality, dpi, None)
+}
+
+fn encode_jpeg_with(
+    img: &DynamicImage,
+    quality: u8,
+    dpi: f64,
+    meta: Option<&Metadata>,
+) -> Result<Vec<u8>, ExportError> {
     let mut out = Vec::new();
     let mut enc = JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
     enc.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(dpi.round() as u16));
+    if let Some(m) = meta {
+        // The block has to fit one segment.
+        if let Some(exif) = m.exif(img, dpi).filter(|e| e.len() < 65_000) {
+            enc.set_exif_metadata(exif).map_err(enc_err)?;
+        }
+        if let Some(icc) = m.icc(img) {
+            enc.set_icc_profile(icc.to_vec()).map_err(enc_err)?;
+        }
+    }
     if is_gray(img) {
         let g = img.to_luma8();
         enc.write_image(
@@ -147,7 +173,11 @@ pub fn encode_jpeg(img: &DynamicImage, quality: u8, dpi: f64) -> Result<Vec<u8>,
     Ok(out)
 }
 
-fn encode_png(img: &DynamicImage, dpi: f64) -> Result<Vec<u8>, ExportError> {
+fn encode_png(
+    img: &DynamicImage,
+    dpi: f64,
+    meta: Option<&Metadata>,
+) -> Result<Vec<u8>, ExportError> {
     let mut out = Vec::new();
     let (w, h) = (img.width(), img.height());
     let (ct, bd, data): (png::ColorType, png::BitDepth, Vec<u8>) = match (is_gray(img), is_16(img))
@@ -180,7 +210,10 @@ fn encode_png(img: &DynamicImage, dpi: f64) -> Result<Vec<u8>, ExportError> {
         ),
     };
     {
-        let mut enc = png::Encoder::new(&mut out, w, h);
+        let mut info = png::Info::with_size(w, h);
+        info.exif_metadata = meta.and_then(|m| m.exif(img, dpi)).map(Cow::Owned);
+        info.icc_profile = meta.and_then(|m| m.icc(img)).map(Cow::Borrowed);
+        let mut enc = png::Encoder::with_info(&mut out, info).map_err(enc_err)?;
         enc.set_color(ct);
         enc.set_depth(bd);
         enc.set_compression(png::Compression::Balanced);
@@ -196,7 +229,11 @@ fn encode_png(img: &DynamicImage, dpi: f64) -> Result<Vec<u8>, ExportError> {
     Ok(out)
 }
 
-fn encode_tiff(img: &DynamicImage, dpi: f64) -> Result<Vec<u8>, ExportError> {
+fn encode_tiff(
+    img: &DynamicImage,
+    dpi: f64,
+    meta: Option<&Metadata>,
+) -> Result<Vec<u8>, ExportError> {
     use tiff::encoder::{Compression, Predictor, Rational, TiffEncoder, colortype};
     use tiff::tags::ResolutionUnit;
     let mut cur = Cursor::new(Vec::new());
@@ -222,10 +259,30 @@ fn encode_tiff(img: &DynamicImage, dpi: f64) -> Result<Vec<u8>, ExportError> {
         (true, true) => write_img!(colortype::Gray16, img.to_luma16().into_raw()),
         (false, true) => write_img!(colortype::RGB16, img.to_rgb16().into_raw()),
     }
-    Ok(cur.into_inner())
+    let file = cur.into_inner();
+    Ok(match meta {
+        Some(m) => m.add_to_tiff(file, img),
+        None => file,
+    })
 }
 
-fn encode_jxl(img: &DynamicImage) -> Result<Vec<u8>, ExportError> {
+/// Wrap a bare JPEG XL codestream in the container format, which can hold EXIF.
+fn jxl_with_exif(codestream: &[u8], exif: &[u8]) -> Vec<u8> {
+    let mut out = b"\0\0\0\x0CJXL \r\n\x87\n".to_vec();
+    out.extend(b"\0\0\0\x14ftypjxl \0\0\0\0jxl ");
+    out.extend((exif.len() as u32 + 12).to_be_bytes());
+    out.extend(b"Exif\0\0\0\0"); // the block starts right after these four bytes
+    out.extend(exif);
+    out.extend(b"\0\0\0\0jxlc"); // length 0: up to the end of the file
+    out.extend(codestream);
+    out
+}
+
+fn encode_jxl(
+    img: &DynamicImage,
+    dpi: f64,
+    meta: Option<&Metadata>,
+) -> Result<Vec<u8>, ExportError> {
     use zune_core::{bit_depth::BitDepth, colorspace::ColorSpace, options::EncoderOptions};
     let (w, h) = (img.width() as usize, img.height() as usize);
     let (cs, bd, data): (ColorSpace, BitDepth, Vec<u8>) = match (is_gray(img), is_16(img)) {
@@ -253,35 +310,55 @@ fn encode_jxl(img: &DynamicImage) -> Result<Vec<u8>, ExportError> {
     let mut out = Vec::new();
     enc.encode(&mut out)
         .map_err(|e| ExportError::Encode(format!("{e:?}")))?;
+    if let Some(exif) = meta.and_then(|m| m.exif(img, dpi)) {
+        out = jxl_with_exif(&out, &exif);
+    }
     Ok(out)
 }
 
-fn encode_with_image(img: &DynamicImage, fmt: image::ImageFormat) -> Result<Vec<u8>, ExportError> {
-    let mut cur = Cursor::new(Vec::new());
-    let img = match fmt {
-        // WebP/BMP encoders in `image` are 8-bit only.
-        image::ImageFormat::WebP | image::ImageFormat::Bmp => {
-            if is_gray(img) && fmt == image::ImageFormat::Bmp {
-                DynamicImage::ImageLuma8(img.to_luma8())
-            } else {
-                DynamicImage::ImageRgb8(img.to_rgb8())
-            }
+/// Lossless, 8-bit RGB.
+fn encode_webp(
+    img: &DynamicImage,
+    dpi: f64,
+    meta: Option<&Metadata>,
+) -> Result<Vec<u8>, ExportError> {
+    let mut out = Vec::new();
+    let rgb = DynamicImage::ImageRgb8(img.to_rgb8());
+    let mut enc = image::codecs::webp::WebPEncoder::new_lossless(&mut out);
+    if let Some(m) = meta {
+        if let Some(exif) = m.exif(&rgb, dpi) {
+            enc.set_exif_metadata(exif).map_err(enc_err)?;
         }
-        _ => img.clone(),
+        if let Some(icc) = m.icc(&rgb) {
+            enc.set_icc_profile(icc.to_vec()).map_err(enc_err)?;
+        }
+    }
+    rgb.write_with_encoder(enc).map_err(enc_err)?;
+    Ok(out)
+}
+
+fn encode_bmp(img: &DynamicImage) -> Result<Vec<u8>, ExportError> {
+    let mut cur = Cursor::new(Vec::new());
+    let img = if is_gray(img) {
+        DynamicImage::ImageLuma8(img.to_luma8())
+    } else {
+        DynamicImage::ImageRgb8(img.to_rgb8())
     };
-    img.write_to(&mut cur, fmt).map_err(enc_err)?;
+    img.write_to(&mut cur, image::ImageFormat::Bmp)
+        .map_err(enc_err)?;
     Ok(cur.into_inner())
 }
 
 /// Encode a single image to bytes. For PDF this produces a one-page document.
 pub fn encode(img: &DynamicImage, opts: &ExportOptions) -> Result<Vec<u8>, ExportError> {
+    let meta = opts.metadata.as_deref();
     match opts.format {
-        ImageFormat::Jpeg => encode_jpeg(img, opts.jpeg_quality, opts.dpi),
-        ImageFormat::Png => encode_png(img, opts.dpi),
-        ImageFormat::Tiff => encode_tiff(img, opts.dpi),
-        ImageFormat::JpegXl => encode_jxl(img),
-        ImageFormat::WebP => encode_with_image(img, image::ImageFormat::WebP),
-        ImageFormat::Bmp => encode_with_image(img, image::ImageFormat::Bmp),
+        ImageFormat::Jpeg => encode_jpeg_with(img, opts.jpeg_quality, opts.dpi, meta),
+        ImageFormat::Png => encode_png(img, opts.dpi, meta),
+        ImageFormat::Tiff => encode_tiff(img, opts.dpi, meta),
+        ImageFormat::JpegXl => encode_jxl(img, opts.dpi, meta),
+        ImageFormat::WebP => encode_webp(img, opts.dpi, meta),
+        ImageFormat::Bmp => encode_bmp(img),
         ImageFormat::Pdf => pdf_document(&[(img.clone(), Vec::new(), opts.dpi)], opts, "Scan"),
     }
 }

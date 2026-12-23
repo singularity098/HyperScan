@@ -2,8 +2,10 @@
 //! transparency, 8- or 16-bit, and with a usable physical scale.
 
 use crate::detect::ScanGeometry;
+use crate::metadata::Metadata;
 use image::{DynamicImage, ImageDecoder, ImageReader, ImageResult, Luma, Rgb};
 use std::path::Path;
+use std::sync::Arc;
 
 /// File extensions [`open_image`] can read.
 pub const EXTENSIONS: [&str; 7] = ["jpg", "jpeg", "png", "tif", "tiff", "webp", "bmp"];
@@ -17,6 +19,8 @@ pub struct OpenedImage {
     pub image: DynamicImage,
     /// Resolution stored in the file, if any.
     pub dpi: Option<f64>,
+    /// What to pass on to files made from it (see [`crate::export::ExportOptions`]).
+    pub metadata: Option<Arc<Metadata>>,
 }
 
 impl OpenedImage {
@@ -39,15 +43,26 @@ impl OpenedImage {
 /// Read an image file, applying its EXIF orientation and putting transparent images on white.
 pub fn open_image(path: &Path) -> ImageResult<OpenedImage> {
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+    let is_tiff = reader.format() == Some(image::ImageFormat::Tiff);
     // The default limit (512 MB) is below a 16-bit A4 scan at 1200 dpi.
     reader.no_limits();
     let mut decoder = reader.into_decoder()?;
     let orientation = decoder.orientation()?;
+    // Damaged metadata is no reason not to open the picture.
+    let icc = decoder.icc_profile().unwrap_or(None);
+    let exif = if is_tiff {
+        std::fs::read(path).ok() // a TIFF file is its own EXIF block
+    } else {
+        decoder.exif_metadata().unwrap_or(None)
+    };
+    let metadata = Metadata::new(exif.as_deref(), icc).map(Arc::new);
+    drop(exif);
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
     Ok(OpenedImage {
         image: flatten(image),
         dpi: file_dpi(path),
+        metadata,
     })
 }
 
@@ -136,7 +151,8 @@ pub fn file_dpi(path: &Path) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::{ExportOptions, ImageFormat, encode_jpeg, save};
+    use crate::export::{ExportOptions, ImageFormat, encode, encode_jpeg, save};
+    use crate::metadata::tests::{DATE, SECRET, camera_exif, contains, icc};
     use image::{Rgba, RgbaImage};
 
     fn dir(name: &str) -> std::path::PathBuf {
@@ -154,6 +170,7 @@ mod tests {
                 format,
                 jpeg_quality: 90,
                 dpi: 600.0,
+                metadata: None,
             };
             save(&DynamicImage::new_rgb8(1200, 900), &p, &opts).unwrap();
             let o = open_image(&p).unwrap();
@@ -168,6 +185,7 @@ mod tests {
         let photo = |dpi| OpenedImage {
             image: DynamicImage::new_luma8(4000, 3000),
             dpi,
+            metadata: None,
         };
         for dpi in [None, Some(72.0)] {
             let g = photo(dpi).geometry();
@@ -192,6 +210,58 @@ mod tests {
         std::fs::write(&p, bytes).unwrap();
         let img = open_image(&p).unwrap().image;
         assert_eq!((img.width(), img.height()), (20, 40));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn metadata_survives_every_format_that_can_hold_it() {
+        let d = dir("meta");
+        let exif = camera_exif();
+        for format in [
+            ImageFormat::Jpeg,
+            ImageFormat::Png,
+            ImageFormat::Tiff,
+            ImageFormat::WebP,
+        ] {
+            for (img, space) in [
+                (DynamicImage::new_rgb8(60, 40), b"RGB "),
+                (DynamicImage::new_luma8(60, 40), b"GRAY"),
+            ] {
+                // WebP has no greyscale.
+                if format == ImageFormat::WebP && space == b"GRAY" {
+                    continue;
+                }
+                let metadata = Metadata::new(Some(&exif), Some(icc(space))).map(Arc::new);
+                let opts = ExportOptions {
+                    format,
+                    jpeg_quality: 90,
+                    dpi: 300.0,
+                    metadata: metadata.clone(),
+                };
+                let p = d.join(format!("a.{}", format.extension()));
+                save(&img, &p, &opts).unwrap();
+                let bytes = std::fs::read(&p).unwrap();
+                assert!(!contains(&bytes, SECRET), "{format:?}");
+                let o = open_image(&p).unwrap();
+                assert_eq!(o.metadata, metadata, "{format:?}");
+                // Orientation 6 must not come back: the pixels are upright already.
+                assert_eq!((o.image.width(), o.image.height()), (60, 40));
+                if format != ImageFormat::WebP {
+                    assert!((o.dpi.unwrap() - 300.0).abs() < 0.1, "{format:?}");
+                }
+                if format != ImageFormat::Jpeg {
+                    assert_eq!(o.image, img, "{format:?}");
+                }
+            }
+        }
+        // Nothing here reads JPEG XL; its EXIF box is stored uncompressed.
+        let opts = ExportOptions {
+            format: ImageFormat::JpegXl,
+            metadata: Metadata::new(Some(&exif), None).map(Arc::new),
+            ..Default::default()
+        };
+        let bytes = encode(&DynamicImage::new_rgb8(60, 40), &opts).unwrap();
+        assert!(contains(&bytes, DATE.as_bytes()));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
