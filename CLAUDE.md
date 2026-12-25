@@ -36,8 +36,17 @@ up to 4800 dpi). Defaults are tuned for it.
   maps between pixels and mm using dpi and origin). This lets preview boxes map onto
   final scans of any resolution or sub-area.
 - Final photo scans only scan the union of the boxes plus 4 mm. Boxes the user has not
-  edited are re-fitted on the full-resolution scan (`editor::refine_boxes`). If the final
-  scan finds several photos inside one untouched box, the box is split into them.
+  edited are re-fitted on the full-resolution scan (`editor::refine_boxes`), by at most 3 mm:
+  the user saw the preview box and left it. If the final scan finds several photos that together
+  fill one untouched box, the box is split into them.
+- Nothing slow on the UI thread: detection, saving and loading models (`Models` in `main.rs`) run
+  on background threads and come back through `post`. Document pages go through `page_queue`
+  one by one (feeder order), rotating and deleting saved files through `file_queue` (a rotation
+  must not bring a deleted file back). Unsaved PDF pages and their thumbnails share an id.
+- 16-bit scans: most SANE backends have a `depth` option, but `pixma` (the LiDE 400) has modes
+  instead, "48 bits color" and "16 bits gray" (`find_mode` in `sane.rs`; the names are from
+  Ubuntu 24.04's libsane-pixma, not tried on the scanner yet).
+- `pipeline::reserve_path` creates the output file at once, so parallel jobs never share a name.
 - `RotatedRect` angles are in degrees, clockwise on screen (y points down), and
   normalised to (-45, 45].
 - Opened image files (`Preview.file` in `main.rs`): the file takes the preview scan's place, and
@@ -115,7 +124,8 @@ failure:
 - Seam splitting: `find_seams` proposes lines (strongest gap/paper-ridge/colour-edge evidence,
   steps in the outline, the middle, half-way between two white borders); `seam_split` accepts
   and ranks them by evidence plus how much better two boxes fit than one (`joint_fit`). Two
-  equal print-shaped halves count for a cut; a cut through something that already is one
+  equal print-shaped halves count for a cut if the seam runs the whole length and two boxes fit no
+  worse (else a post in the middle of a picture cuts it); a cut through something that already is one
   print-shaped box needs more proof. Each half keeps the seam as a `Limit` that refinement may
   not cross; without background there, the edge is the colour change at the seam (`at_seam`).
 - Edge refinement takes the strongest rise of background distance that has background just
@@ -132,7 +142,8 @@ Three yardsticks. Run the first two after every change to the detector.
 **Life-like** (`hp-core/src/synth_prints.rs`): real photographs rendered as prints on foam or an
 unevenly lit lid, with paper edges, white borders, shadows, faded and dark prints.
 `cargo run --release -p hp-core --example eval_prints -- <folder of photos> <n> <dpi> <layout|all> <dark|light|both>`
-(`HP_DUMP=<dir>` saves failures, `HP_FIRST=<seed>` other scenes, `HP_CACHE=<dir>` keeps rendered
+(`HP_DUMP=<dir>` saves failures, `HP_FIRST=<seed>` other scenes, `HP_CROP=1` only the area of a
+final scan, `HP_CACHE=<dir>` keeps rendered
 scenes, `RUST_LOG=trace` logs decisions). It needs any few hundred JPEGs; none are in the
 repository. Layout `real` has the arrangements of the owner's scans in `samples/lide400/`.
 "Good" = no corner more than 1 mm off. With 330 photos from Open Images, at 150 dpi:
@@ -142,9 +153,11 @@ repository. Layout `real` has the arrangements of the owner's scans in `samples/
 | 8 per layout and background, without `real` | 117/128 | 274/277 | 264 | 4 |
 | `real`, 10 per background | 12/20 | 79/80 | 69 | 1 |
 
-(The detector before December 2026: 81/128 and 221/277; 1/20 and 53/80.) What is left: white
-borders on the white lid beside a neighbour or the bed edge, black pictures on black, pictures
-with black lines across them.
+(The detector before December 2026: 81/128 and 221/277; 1/20 and 53/80.) On scenes it was never
+tuned on (`HP_FIRST=300`, 6 per layout and background, `all`): 90/108 perfect, 255/258 found,
+4 extra boxes (before: 57/108, 185/258, 48). Use a new `HP_FIRST` for the next such check. What is
+left: white borders on the white lid beside a neighbour or the bed edge, black pictures on black,
+pictures with black lines across them.
 
 **Procedural**: `cargo run --release -p hp-core --example eval_synth -- <n> <dpi> <dark|light|mix> <gap_mm>`
 (with `HP_DUMP=<dir>`, it writes overlays of the failures; `HP_SCENES=<dir>` saves every
@@ -159,7 +172,7 @@ Real scans (the main yardstick): `samples/lide400/` holds ground truth for three
 owner's LiDE 400 scans (white lid and black foam, touching prints, photos running off the
 bed). The PNGs are private and gitignored; see the README there. `hyperscan eval
 samples/lide400` (add `--at-dpi 150` to simulate a preview). Baseline (measured with the
-detector before December 2026; run it again when the scans are at hand): at 600 and 300 dpi,
+detector before December 2026, and not repeated with the present one; run it again when the scans are at hand): at 600 and 300 dpi,
 12/12 photos, mean worst-corner error 0.18 mm, max 0.70 mm. At 150 dpi, 12/12, mean
 0.50 mm. At 75 dpi, the white-lid top pairs merge, which is why the preview default is
 150 dpi.

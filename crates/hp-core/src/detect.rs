@@ -1526,7 +1526,11 @@ fn seam_split(
         };
         if whole > 0.975 {
             if (share - 0.5).abs() < 0.015 && (1.2..1.6).contains(&half) {
-                prior = 0.2;
+                // Prints that touch do so along the whole edge, and are not worse as two boxes.
+                // A lamp post in the middle of a picture stops somewhere.
+                if s.coverage >= 0.92 && gain > -0.005 {
+                    prior = 0.2;
+                }
             } else if whole > 0.985 && (share - 0.5).abs() > 0.02 && aspect(rect.w, rect.h) < 1.65 {
                 prior = -0.45;
             }
@@ -1536,7 +1540,8 @@ fn seam_split(
             && ((s.coverage >= 0.5 && evidence >= 1.05)
                 || (gain > 0.08 && fill > if s.coverage >= 0.3 { 0.93 } else { 0.97 }));
         log::debug!(
-            "seam: coverage {:.2}, gap {:.2}, fit {whole:.3} to {fill:.3} -> {accept}; \
+            "seam: coverage {:.2}, gap {:.2}, fit {whole:.3} to {fill:.3}, prior {prior:.2}, \
+             evidence {evidence:.2} -> {accept}; \
              through ({:.1}, {:.1}) mm, normal ({:.4}, {:.4})",
             s.coverage,
             s.gap,
@@ -2498,6 +2503,22 @@ mod tests {
         let prints = [(20.0, 20.0, 108.0, 145.0), (108.0, 20.0, 196.0, 145.0)];
         let img = lid_scene(150.0, (216.0, 200.0), &prints);
         assert_found(&detect(&img, 150.0), &prints, 0.6);
+    }
+
+    #[test]
+    fn a_post_in_the_middle_of_a_picture_is_no_seam() {
+        // A 128 x 90 mm print whose halves would be print-shaped too, with a bright bar down the
+        // middle that ends above the lower edge.
+        let print = (20.0, 30.0, 148.0, 120.0);
+        let img = lid_scene(150.0, (170.0, 150.0), &[print]);
+        let img = shade(&img, 150.0, |x, y, c| {
+            if (83.0..85.0).contains(&x) && (30.0..107.0).contains(&y) {
+                215.0
+            } else {
+                c
+            }
+        });
+        assert_found(&detect(&img, 150.0), &[print], 1.0);
     }
 
     #[test]

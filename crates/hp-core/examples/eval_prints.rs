@@ -4,7 +4,8 @@
 //! `n` scenes per layout and background. A photo counts as found at IoU 0.9, and its crop as
 //! good if no corner is more than 1 mm off. `HP_DUMP=<dir>` saves every scene that is not
 //! perfect (truth green, detection red); `HP_FIRST=<seed>` moves on to other scenes;
-//! `HP_CACHE=<dir>` keeps rendered scenes for the next run.
+//! `HP_CACHE=<dir>` keeps rendered scenes for the next run; `HP_CROP=1` detects on the photos plus
+//! 4 mm, the area of a final scan, instead of the whole bed.
 use hp_core::eval::{corner_error, match_rects};
 use hp_core::synth::Scene;
 use hp_core::synth_prints::{Layout, PrintScene, render_prints};
@@ -76,12 +77,13 @@ fn main() {
                         },
                         &photos,
                     );
+                    let (image, geo) = if std::env::var_os("HP_CROP").is_some() {
+                        final_scan(&scene)
+                    } else {
+                        (scene.image.clone(), ScanGeometry::new(dpi))
+                    };
                     let t0 = std::time::Instant::now();
-                    let rep = detect_photos(
-                        &scene.image,
-                        ScanGeometry::new(dpi),
-                        &DetectParams::default(),
-                    );
+                    let rep = detect_photos(&image, geo, &DetectParams::default());
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     let det: Vec<_> = rep.photos.iter().map(|d| d.rect).collect();
                     let errs: Vec<f64> = match_rects(&scene.truth, &det)
@@ -148,6 +150,28 @@ fn main() {
         "total: {}/{} scenes perfect, {} photos: {} found, {} good crops, {} missed, {} extra",
         total[0], total[1], total[2], total[3], total[4], total[5], total[6]
     );
+}
+
+/// The part of the bed the app scans for the final pictures: around the photos, plus 4 mm.
+fn final_scan(s: &Scene) -> (image::DynamicImage, ScanGeometry) {
+    let geo = ScanGeometry::new(s.dpi);
+    let c: Vec<_> = s.truth.iter().flat_map(|t| t.corners()).collect();
+    if c.is_empty() {
+        return (s.image.clone(), geo);
+    }
+    let side = |v: f64, max: u32| ((v * geo.px_per_mm()).round().max(0.0) as u32).min(max);
+    let (w, h) = (s.image.width(), s.image.height());
+    let x0 = side(c.iter().map(|p| p.x).fold(f64::MAX, f64::min) - 4.0, w);
+    let y0 = side(c.iter().map(|p| p.y).fold(f64::MAX, f64::min) - 4.0, h);
+    let x1 = side(c.iter().map(|p| p.x).fold(0.0, f64::max) + 4.0, w);
+    let y1 = side(c.iter().map(|p| p.y).fold(0.0, f64::max) + 4.0, h);
+    let part = s.image.crop_imm(x0, y0, x1 - x0, y1 - y0);
+    let origin = |v: u32| v as f64 / geo.px_per_mm();
+    let geo = ScanGeometry {
+        origin_mm: (origin(x0), origin(y0)),
+        ..geo
+    };
+    (part, geo)
 }
 
 /// Render a scene, or take it from the folder `HP_CACHE` if it is there from an earlier run.
