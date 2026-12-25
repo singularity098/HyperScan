@@ -317,6 +317,8 @@ fn start_update_check(ui: &MainWindow) -> Option<slint::Timer> {
             let Some(ui) = ui.upgrade() else { return };
             let shown = watch.borrow_mut().shown();
             ui.set_update_check(shown.check);
+            ui.set_update_status(shown.status.clone().into());
+            ui.set_update_newer(shown.newer);
             ui.set_update_dev(shown.dev);
             ui.set_update_notice(shown.notice.into());
         })
@@ -335,6 +337,13 @@ fn start_update_check(ui: &MainWindow) -> Option<slint::Timer> {
             show();
         }
     });
+    ui.on_check_update_now({
+        let (watch, show) = (watch.clone(), show.clone());
+        move || {
+            watch.borrow_mut().check_now();
+            show();
+        }
+    });
     ui.on_open_update({
         let watch = watch.clone();
         move || open_path(Path::new(&watch.borrow().page_url()))
@@ -350,7 +359,7 @@ fn start_update_check(ui: &MainWindow) -> Option<slint::Timer> {
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,
-        Duration::from_secs(5),
+        Duration::from_millis(500),
         move || {
             if watch.borrow_mut().tick() {
                 show();

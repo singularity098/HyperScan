@@ -1,12 +1,13 @@
 //! Which build this is, and the update check: at most once a day, `build.json` is read from the
 //! chosen channel's GitHub release, and a notice offers a later build, linking to the release page.
+//! Check Now asks at once, whatever the day's limit and the on/off say, and answers beside it.
 //! Nothing about the user is sent, and nothing is downloaded or installed. The choices and the last
 //! check are kept in a small file of their own.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -137,13 +138,32 @@ impl Updates {
     pub fn check(&mut self, found: impl FnOnce() + Send + 'static) {
         self.reload();
         let channel = self.chosen_channel();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let now = now();
         let last = self.state.checked.get(channel).map_or(0, |c| c.at);
         if !self.enabled() || (now >= last && now - last < DAY) {
             return;
         }
+        self.request(channel, now, |latest| {
+            if latest.is_some() {
+                found();
+            }
+        });
+    }
+
+    /// Checks at once, however lately it was done and with the daily check off too. `done` gets (on
+    /// the check's thread) what the channel has, or nothing without an answer.
+    pub fn check_now(&mut self, done: impl FnOnce(Option<Published>) + Send + 'static) {
+        self.reload();
+        let channel = self.chosen_channel();
+        self.request(channel, now(), done);
+    }
+
+    fn request(
+        &mut self,
+        channel: &'static str,
+        now: u64,
+        done: impl FnOnce(Option<Published>) + Send + 'static,
+    ) {
         // Claimed first, so another instance doesn't check too; a failed check waits a day as well.
         self.change(|state| state.checked.entry(channel.to_owned()).or_default().at = now);
         let (path, repo) = (self.path.clone(), self.repo);
@@ -152,14 +172,14 @@ impl Updates {
                 "dev" => format!("https://github.com/{repo}/releases/download/dev/build.json"),
                 _ => format!("https://github.com/{repo}/releases/latest/download/build.json"),
             };
-            let Some(latest) = fetch(&url).and_then(|text| parse(&text, channel)) else {
-                return;
-            };
-            let mut updates = Updates::load(path, repo);
-            updates.change(|state| {
-                state.checked.entry(channel.to_owned()).or_default().latest = latest;
-            });
-            found();
+            let latest = fetch(&url).and_then(|text| parse(&text, channel));
+            if let Some(latest) = latest.clone() {
+                let mut updates = Updates::load(path, repo);
+                updates.change(|state| {
+                    state.checked.entry(channel.to_owned()).or_default().latest = latest;
+                });
+            }
+            done(latest);
         });
     }
 
@@ -186,12 +206,25 @@ pub struct Shown {
     pub dev: bool,
     /// "" when there's nothing newer.
     pub notice: String,
+    /// What's beside Check Now: how the check went, or when one happens.
+    pub status: String,
+    /// The chosen channel has a later build, to open (one whose notice was closed too).
+    pub newer: bool,
+}
+
+/// A check the user asked for, by the channel it was for.
+#[derive(Clone, Debug, PartialEq)]
+enum Asked {
+    No,
+    Checking(&'static str),
+    Answered(&'static str, Option<Published>),
 }
 
 /// The check of a running app: [`Watch::tick`] it every few seconds from the UI thread.
 pub struct Watch {
     updates: Updates,
     found: Arc<AtomicBool>,
+    asked: Arc<Mutex<Asked>>,
     name: &'static str,
     version: &'static str,
     since: Instant,
@@ -208,6 +241,7 @@ impl Watch {
         let mut watch = Self {
             updates: Updates::load(path, repo),
             found: Arc::default(),
+            asked: Arc::new(Mutex::new(Asked::No)),
             name,
             version,
             since: Instant::now(),
@@ -218,9 +252,22 @@ impl Watch {
 
     pub fn shown(&mut self) -> Shown {
         self.updates.reload();
+        let channel = self.updates.chosen_channel();
+        let asked = self.asked.lock().map_or(Asked::No, |asked| asked.clone());
+        let known = self.updates.state.checked.get(channel).map(|c| &c.latest);
+        let (status, newer) = status(
+            &asked,
+            channel,
+            self.updates.enabled(),
+            known,
+            self.version,
+            build(),
+        );
         Shown {
+            status,
+            newer,
             check: self.updates.enabled(),
-            dev: self.updates.chosen_channel() == "dev",
+            dev: channel == "dev",
             notice: self
                 .updates
                 .notice(self.version)
@@ -237,7 +284,32 @@ impl Watch {
     pub fn set_dev(&mut self, dev: bool) {
         self.updates
             .set_channel(if dev { "dev" } else { "release" });
+        if let Ok(mut asked) = self.asked.lock() {
+            *asked = Asked::No;
+        }
         self.check();
+    }
+
+    /// Check Now: asks at once; [`Watch::tick`] says when the answer is there.
+    pub fn check_now(&mut self) {
+        let channel = self.updates.chosen_channel();
+        if let Ok(mut asked) = self.asked.lock() {
+            if *asked == Asked::Checking(channel) {
+                return;
+            }
+            *asked = Asked::Checking(channel);
+        }
+        self.since = Instant::now();
+        let (asked, found) = (self.asked.clone(), self.found.clone());
+        let done = move |latest| {
+            if let Ok(mut asked) = asked.lock()
+                && *asked == Asked::Checking(channel)
+            {
+                *asked = Asked::Answered(channel, latest);
+            }
+            found.store(true, Ordering::Release);
+        };
+        self.updates.check_now(done);
     }
 
     pub fn dismiss(&mut self) {
@@ -263,6 +335,45 @@ impl Watch {
         self.updates
             .check(move || found.store(true, Ordering::Release));
     }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The line beside Check Now, and whether there's a later build to open.
+fn status(
+    asked: &Asked,
+    channel: &str,
+    enabled: bool,
+    known: Option<&Published>,
+    version: &str,
+    build: u32,
+) -> (String, bool) {
+    match asked {
+        Asked::Checking(c) if *c == channel => return ("Checking…".into(), false),
+        Asked::Answered(c, None) if *c == channel => {
+            return ("No answer, or no build there yet".into(), false);
+        }
+        _ => {}
+    }
+    if let Some(latest) = known.filter(|l| offered(l, version, build, 0)) {
+        return (format!("Build {} is out", latest.build), true);
+    }
+    let line = match asked {
+        Asked::Answered(c, Some(latest)) if *c == channel => {
+            if build > 0 {
+                "You have the latest build".into()
+            } else {
+                format!("The latest is build {}", latest.build)
+            }
+        }
+        _ if enabled => "Also once a day by itself".into(),
+        _ => "Only when you ask".into(),
+    };
+    (line, false)
 }
 
 fn read(path: &Path) -> State {
@@ -381,6 +492,39 @@ mod tests {
         assert!(offered(&latest, "0.2.0", 0, 0));
         assert!(!offered(&latest, "0.3.0", 0, 0));
         assert!(!offered(&Published::default(), "0.1.0", 1, 0));
+    }
+
+    #[test]
+    fn check_now_says_how_it_went() {
+        let latest = published("0.3.0", 50);
+        let line = |asked: &Asked, known: Option<&Published>, build| {
+            status(asked, "dev", true, known, "0.3.0", build)
+        };
+        assert_eq!(line(&Asked::Checking("dev"), None, 49).0, "Checking…");
+        assert_eq!(
+            line(&Asked::Answered("dev", None), Some(&latest), 49).0,
+            "No answer, or no build there yet"
+        );
+        let answered = Asked::Answered("dev", Some(latest.clone()));
+        assert_eq!(
+            line(&answered, Some(&latest), 49),
+            ("Build 50 is out".into(), true)
+        );
+        assert_eq!(
+            line(&answered, Some(&latest), 50).0,
+            "You have the latest build"
+        );
+        assert_eq!(
+            line(&answered, Some(&latest), 0).0,
+            "The latest is build 50"
+        );
+        // Another channel's answer says nothing here.
+        let other = Asked::Answered("release", None);
+        assert_eq!(line(&other, None, 49).0, "Also once a day by itself");
+        assert_eq!(
+            status(&Asked::No, "dev", false, None, "0.3.0", 1).0,
+            "Only when you ask"
+        );
     }
 
     #[test]

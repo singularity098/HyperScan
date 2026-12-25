@@ -258,6 +258,10 @@ daily update check of the chosen channel's `build.json` (off by default in local
 `update.json` beside the settings). It only notifies and links: never download or install. The same
 file is in the owner's other Rust apps. Never create a version tag or release without asking.
 
+(owner, 2026-12-25) Everything about the update check (on/off, Releases/Dev builds, Check Now
+with its answer, Get it) is in the About dialog, not in the settings, in every one of the owner's
+desktop apps. Check Now checks at once, whatever the daily limit and the on/off say.
+
 Icon: `assets/hyperscan.svg` is the source ("Midnight Flatbed" v2: a dark flatbed on a dark
 rounded tile, lid raised with foam lines and hinge tabs, mm ruler ticks on the glass edge, two small
 landscape prints on the glass, a front panel with a progress slot, knobs, vents and a green LED, and a

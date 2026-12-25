@@ -344,6 +344,15 @@ component LunarMagmaLogo inherits Rectangle {
 
 component AboutDialog inherits Rectangle {
     in property <string> version;
+    // The update check: its settings, what Check Now answered, and whether there's a build to open.
+    in property <bool> update-check;
+    in property <bool> update-dev;
+    in property <string> update-status;
+    in property <bool> update-newer;
+    callback set-update-check(bool);
+    callback set-update-dev(bool);
+    callback check-update-now();
+    callback open-update();
     callback open-page();
     callback close();
     background: #000000a0;
@@ -392,6 +401,19 @@ component AboutDialog inherits Rectangle {
             }
             Rectangle { height: 6px; }
             Text { text: "Under the MIT license. Made with Slint."; color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+            Rectangle { height: 1px; background: Theme.line; }
+            HorizontalLayout {
+                spacing: 6px;
+                BigButton { horizontal-stretch: 1; text: root.update-check ? "Check: on" : "Check: off"; clicked => { root.set-update-check(!root.update-check); } }
+                BigButton { horizontal-stretch: 1; text: "Releases"; primary: !root.update-dev; clicked => { root.set-update-dev(false); } }
+                BigButton { horizontal-stretch: 1; text: "Dev builds"; primary: root.update-dev; clicked => { root.set-update-dev(true); } }
+            }
+            Text { text: root.update-status; color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px;
+                BigButton { horizontal-stretch: 1; text: "Check Now"; clicked => { root.check-update-now(); } }
+                if root.update-newer : BigButton { horizontal-stretch: 1; text: "Get it"; clicked => { root.open-update(); } }
+            }
             Rectangle { height: 4px; }
             HorizontalLayout {
                 spacing: 10px;
@@ -555,6 +577,10 @@ export component MainWindow inherits Window {
     in property <bool> update-dev;
     in property <string> update-notice;
     callback set-update-check(bool);
+    // Check Now: what it answered, and whether there's a later build to open.
+    in property <string> update-status;
+    in property <bool> update-newer;
+    callback check-update-now();
     callback set-update-dev(bool);
     callback open-update();
     callback dismiss-update();
@@ -846,17 +872,6 @@ export component MainWindow inherits Window {
                                 text <=> root.name-pattern;
                                 edited => { root.settings-changed(); }
                             }
-                        }
-                        SectionTitle { text: "UPDATES"; }
-                        Switch {
-                            text: "Check once a day";
-                            checked: root.update-check;
-                            toggled => { root.set-update-check(self.checked); }
-                        }
-                        if root.update-check : Switch {
-                            text: "Include development builds";
-                            checked: root.update-dev;
-                            toggled => { root.set-update-dev(self.checked); }
                         }
                         HorizontalLayout {
                             alignment: center;
@@ -1449,6 +1464,14 @@ export component MainWindow inherits Window {
     if root.about-shown : AboutDialog {
         version: root.version;
         open-page => { root.open-page(); }
+        update-check: root.update-check;
+        update-dev: root.update-dev;
+        update-status: root.update-status;
+        update-newer: root.update-newer;
+        set-update-check(on) => { root.set-update-check(on); }
+        set-update-dev(dev) => { root.set-update-dev(dev); }
+        check-update-now => { root.check-update-now(); }
+        open-update => { root.open-update(); }
         close => {
             root.about-shown = false;
             focus.focus();

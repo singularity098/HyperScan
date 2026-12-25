@@ -63,7 +63,7 @@ You need your distribution's SANE package (`sane`, `sane-backends` or `libsane1`
 that your scanner shows up with `scanimage -L`.
 
 Once a day the app looks whether there's a newer build and shows a notice linking to its
-release page; turn that off, or include development builds, under **Updates** in the sidebar.
+release page; turn that off, include development builds or check at once with **Check Now** in About.
 It never downloads or installs anything.
 
 ## Tips for photo scanning
