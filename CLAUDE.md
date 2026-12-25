@@ -24,7 +24,7 @@ up to 4800 dpi). Defaults are tuned for it.
 ## Layout
 | Crate | Purpose |
 |---|---|
-| `crates/hp-core` | All image processing, no GUI or scanner deps. `detect` (photo splitter), `crop` (rotated extraction, keeps 8/16-bit), `color` (presets, `is_monochrome`), `restore` (dust & scratch removal), `document` (deskew/whiten/Sauvola), `export` (all formats), `pdf` (minimal writer + invisible OCR text layer), `pipeline` (shared extract/enhance/name/save, `Enhancer` hook for neural steps), `synth` (synthetic scenes with ground truth), `synth_dust` (synthetic dusty prints + scoring), `eval` (scoring), `open` (image files as input: EXIF orientation, transparency, dpi), `metadata` (EXIF and ICC profile from input to output files), `geom`, `raster`. |
+| `crates/hp-core` | All image processing, no GUI or scanner deps. `detect` (photo splitter), `crop` (rotated extraction, keeps 8/16-bit), `color` (presets, `is_monochrome`), `restore` (dust & scratch removal), `document` (deskew/whiten/Sauvola), `export` (all formats), `pdf` (minimal writer + invisible OCR text layer), `pipeline` (shared extract/enhance/name/save, `Enhancer` hook for neural steps), `synth` (synthetic scenes with ground truth), `synth_prints` (life-like scenes from real photographs), `synth_dust` (synthetic dusty prints + scoring), `eval` (scoring), `open` (image files as input: EXIF orientation, transparency, dpi), `metadata` (EXIF and ICC profile from input to output files), `geom`, `raster`. |
 | `crates/hp-scan` | `Backend`/`Device` traits; `sane` (FFI via libloading), `mock` (demo scanners `mock:photos`, `mock:documents`). |
 | `crates/hp-ocr` | `ocrs`/`rten` wrapper, model lookup (`$HYPERSCAN_MODELS`, `<exe>/../share/hyperscan/models`, XDG data dir, then models embedded at build time when `HYPERSCAN_BUNDLE_OCR=<dir>` is set; see `build.rs`) and download. |
 | `crates/hp-ml` | CPU neural models via `rten`: `inpaint` (LaMa, 512² windows), `colorize` (DDColor), `models` (registry, download with SHA-256 check, streaming zip extraction), `MlEnhancer` (implements `pipeline::Enhancer`). |
@@ -105,33 +105,61 @@ Two resolutions: a 100 dpi *working* level for masks and components, and a *fine
 failure:
 - Background = the ring colour mode (found in gamma RGB, where noise is even) that appears
   most widely around the border. Photos running off the bed can cover most of the border.
+- Background *surface* (`background_surface`): grown from the border over 3 mm cells through
+  smooth neighbours, interpolated under the prints, since lids are unevenly lit. The mask uses
+  the distance from it, so the threshold can be low (`MIN_THRESHOLD`). `border_shading` measures
+  the lid-edge shadow and frame strip along each border and adds them. On a white lid, a piece
+  closed in by prints counts as background if it is as smooth and of the same tint (`pocket`).
 - A 1.2 mm band along the scan border is replaced by its inside neighbour (`replicate_border`;
-  0.8 mm at the fine level): the LiDE shows frame strips and a lid-edge shadow there.
-- Seam splitting (`best_seam`): a Radon-style search for straight lines across a blob with
-  gap, paper-edge-ridge or edge evidence, then re-centred on the gap by RANSAC. Each half
-  keeps the seam as a `Limit` that refinement may not cross.
+  0.8 mm at the fine level).
+- Seam splitting: `find_seams` proposes lines (strongest gap/paper-ridge/colour-edge evidence,
+  steps in the outline, the middle, half-way between two white borders); `seam_split` accepts
+  and ranks them by evidence plus how much better two boxes fit than one (`joint_fit`). Two
+  equal print-shaped halves count for a cut; a cut through something that already is one
+  print-shaped box needs more proof. Each half keeps the seam as a `Limit` that refinement may
+  not cross; without background there, the edge is the colour change at the seam (`at_seam`).
 - Edge refinement takes the strongest rise of background distance that has background just
-  outside it. Two passes (±3 mm, then ±1 mm). Coarse extents come from projection
-  histograms (ignoring appendages) and from the min-area rect, and the larger wins unless
-  its edges are clearly less supported.
+  outside it and photo inside. Two passes (±3 mm, then ±1 mm), from up to three starting boxes
+  (`robust_extents`, min-area rect, `trim_blank`); the best supported by edges and mask wins.
+- White lid only: `out_of_shadow` takes a print's shadow off its box again; `grow_to_paper`
+  looks for the faint outer edge of a white paper border.
 - `HP_DETECT_DEBUG=<dir>` dumps masks and seam evidence; `RUST_LOG=hp_core=trace` logs the
   decisions.
 
 ## Detector benchmark
-Synthetic: `cargo run --release -p hp-core --example eval_synth -- <n> <dpi> <dark|light|mix> <gap_mm>`
+Three yardsticks. Run the first two after every change to the detector.
+
+**Life-like** (`hp-core/src/synth_prints.rs`): real photographs rendered as prints on foam or an
+unevenly lit lid, with paper edges, white borders, shadows, faded and dark prints.
+`cargo run --release -p hp-core --example eval_prints -- <folder of photos> <n> <dpi> <layout|all> <dark|light|both>`
+(`HP_DUMP=<dir>` saves failures, `HP_FIRST=<seed>` other scenes, `HP_CACHE=<dir>` keeps rendered
+scenes, `RUST_LOG=trace` logs decisions). It needs any few hundred JPEGs; none are in the
+repository. Layout `real` has the arrangements of the owner's scans in `samples/lide400/`.
+"Good" = no corner more than 1 mm off. With 330 photos from Open Images, at 150 dpi:
+
+| Scenes | Perfect | Photos found | Good crops | Extra boxes |
+|---|---|---|---|---|
+| 8 per layout and background, without `real` | 117/128 | 274/277 | 264 | 4 |
+| `real`, 10 per background | 12/20 | 79/80 | 69 | 1 |
+
+(The detector before December 2026: 81/128 and 221/277; 1/20 and 53/80.) What is left: white
+borders on the white lid beside a neighbour or the bed edge, black pictures on black, pictures
+with black lines across them.
+
+**Procedural**: `cargo run --release -p hp-core --example eval_synth -- <n> <dpi> <dark|light|mix> <gap_mm>`
 (with `HP_DUMP=<dir>`, it writes overlays of the failures; `HP_SCENES=<dir>` saves every
 scene with its truth, for `hyperscan eval`) or `cargo run --release -p hp-app -- eval-synth`.
 Baseline at 75 dpi with a 5 mm gap, 200 scenes:
-- Dark background: 190/200 scenes perfect, mean corner error 0.09 mm. The failures are
-  near-black photos on black.
-- Light background: 200/200 perfect, mean corner error 0.26 mm (a bias from the synthetic
+- Dark background: 200/200 scenes perfect, mean corner error 0.10 mm.
+- Light background: 200/200 perfect, mean corner error 0.27 mm (a bias from the synthetic
   shadow, absorbed by the 0.4 mm inset).
-- Touching photos (`mix`, gap 0): 191/200 perfect, mean 0.26 mm.
+- Touching photos (`mix`, gap 0): 198/200 perfect, mean 0.21 mm.
 
 Real scans (the main yardstick): `samples/lide400/` holds ground truth for three of the
 owner's LiDE 400 scans (white lid and black foam, touching prints, photos running off the
 bed). The PNGs are private and gitignored; see the README there. `hyperscan eval
-samples/lide400` (add `--at-dpi 150` to simulate a preview). Baseline: at 600 and 300 dpi,
+samples/lide400` (add `--at-dpi 150` to simulate a preview). Baseline (measured with the
+detector before December 2026; run it again when the scans are at hand): at 600 and 300 dpi,
 12/12 photos, mean worst-corner error 0.18 mm, max 0.70 mm. At 150 dpi, 12/12, mean
 0.50 mm. At 75 dpi, the white-lid top pairs merge, which is why the preview default is
 150 dpi.

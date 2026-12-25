@@ -227,34 +227,37 @@ impl Mask {
             .map(|&v| if v == target { 0.0 } else { inf })
             .collect();
         let border = if outside == target { 1.0 } else { inf };
-        let get = |d: &Vec<f32>, x: isize, y: isize| -> f32 {
-            if x < 0 || y < 0 || x >= w as isize || y >= h as isize {
-                border - 1.0 // distance to a virtual outside pixel adjacent to the edge
-            } else {
-                d[y as usize * w + x as usize]
-            }
-        };
+        // The outside is a virtual frame of pixels at distance `border`.
+        let border = border - 1.0;
         let (a, b) = (1.0f32, std::f32::consts::SQRT_2);
-        for y in 0..h as isize {
-            for x in 0..w as isize {
-                let i = y as usize * w + x as usize;
-                let mut v = d[i];
-                v = v.min(get(&d, x - 1, y) + a);
-                v = v.min(get(&d, x, y - 1) + a);
-                v = v.min(get(&d, x - 1, y - 1) + b);
-                v = v.min(get(&d, x + 1, y - 1) + b);
-                d[i] = v;
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if d[i] == 0.0 {
+                    continue;
+                }
+                let (up, left, right) = (y > 0, x > 0, x + 1 < w);
+                let at = |ok: bool, i: usize| if ok { d[i] } else { border };
+                let v = (at(left, i.wrapping_sub(1)) + a)
+                    .min(at(up, i.wrapping_sub(w)) + a)
+                    .min(at(up && left, i.wrapping_sub(w + 1)) + b)
+                    .min(at(up && right, i.wrapping_sub(w).wrapping_add(1)) + b);
+                d[i] = d[i].min(v);
             }
         }
-        for y in (0..h as isize).rev() {
-            for x in (0..w as isize).rev() {
-                let i = y as usize * w + x as usize;
-                let mut v = d[i];
-                v = v.min(get(&d, x + 1, y) + a);
-                v = v.min(get(&d, x, y + 1) + a);
-                v = v.min(get(&d, x + 1, y + 1) + b);
-                v = v.min(get(&d, x - 1, y + 1) + b);
-                d[i] = v;
+        for y in (0..h).rev() {
+            for x in (0..w).rev() {
+                let i = y * w + x;
+                if d[i] == 0.0 {
+                    continue;
+                }
+                let (down, left, right) = (y + 1 < h, x > 0, x + 1 < w);
+                let at = |ok: bool, i: usize| if ok { d[i] } else { border };
+                let v = (at(right, i + 1) + a)
+                    .min(at(down, i + w) + a)
+                    .min(at(down && right, i + w + 1) + b)
+                    .min(at(down && left, i + w - 1) + b);
+                d[i] = d[i].min(v);
             }
         }
         d
@@ -288,6 +291,15 @@ impl Mask {
             w: self.w,
             h: self.h,
             data: d.iter().map(|&v| v > r).collect(),
+        }
+    }
+
+    /// Like [`Mask::erode`], but the outside of the image counts as unset.
+    pub fn erode_from_outside(&self, r: f32) -> Mask {
+        Mask {
+            w: self.w,
+            h: self.h,
+            data: self.distance_transform().iter().map(|&v| v > r).collect(),
         }
     }
 

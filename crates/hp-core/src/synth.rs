@@ -66,7 +66,7 @@ impl Rng {
     }
 }
 
-fn hash2(x: i64, y: i64, s: u64) -> f64 {
+pub(crate) fn hash2(x: i64, y: i64, s: u64) -> f64 {
     let mut h = (x as u64).wrapping_mul(0x9E3779B97F4A7C15)
         ^ (y as u64).wrapping_mul(0xC2B2AE3D27D4EB4F)
         ^ s;
@@ -76,7 +76,7 @@ fn hash2(x: i64, y: i64, s: u64) -> f64 {
     (h >> 11) as f64 / (1u64 << 53) as f64
 }
 
-fn value_noise(x: f64, y: f64, s: u64) -> f64 {
+pub(crate) fn value_noise(x: f64, y: f64, s: u64) -> f64 {
     let (x0, y0) = (x.floor(), y.floor());
     let (fx, fy) = (x - x0, y - y0);
     let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
@@ -88,7 +88,7 @@ fn value_noise(x: f64, y: f64, s: u64) -> f64 {
     (a + (b - a) * sx) * (1.0 - sy) + (c + (d - c) * sx) * sy
 }
 
-fn fbm(x: f64, y: f64, s: u64) -> f64 {
+pub(crate) fn fbm(x: f64, y: f64, s: u64) -> f64 {
     let mut v = 0.0;
     let mut amp = 0.5;
     let mut f = 1.0;

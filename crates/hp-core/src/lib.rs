@@ -16,6 +16,7 @@ pub mod raster;
 pub mod restore;
 pub mod synth;
 pub mod synth_dust;
+pub mod synth_prints;
 
 pub use detect::{
     BackgroundHint, DetectParams, DetectReport, Detection, ScanGeometry, detect_photos,
