@@ -259,13 +259,13 @@ pub fn raw_to_image(
     height: u32,
     channels: u8,
     depth: u8,
-    data: &[u8],
+    mut data: Vec<u8>,
 ) -> Result<DynamicImage> {
     let px = width as usize * height as usize;
+    let len = data.len();
     let err = || {
         ScanError::Other(format!(
-            "bad frame {width}x{height}x{channels}@{depth} with {} bytes",
-            data.len()
+            "bad frame {width}x{height}x{channels}@{depth} with {len} bytes"
         ))
     };
     Ok(match (channels, depth) {
@@ -286,14 +286,16 @@ pub fn raw_to_image(
                 image::GrayImage::from_raw(width, height, out).ok_or_else(err)?,
             )
         }
-        (1, 8) => DynamicImage::ImageLuma8(
-            image::GrayImage::from_raw(width, height, data.get(..px).ok_or_else(err)?.to_vec())
-                .ok_or_else(err)?,
-        ),
-        (3, 8) => DynamicImage::ImageRgb8(
-            image::RgbImage::from_raw(width, height, data.get(..px * 3).ok_or_else(err)?.to_vec())
-                .ok_or_else(err)?,
-        ),
+        (1, 8) => {
+            data.truncate(px);
+            DynamicImage::ImageLuma8(
+                image::GrayImage::from_raw(width, height, data).ok_or_else(err)?,
+            )
+        }
+        (3, 8) => {
+            data.truncate(px * 3);
+            DynamicImage::ImageRgb8(image::RgbImage::from_raw(width, height, data).ok_or_else(err)?)
+        }
         (1, 16) => {
             let v: Vec<u16> = data
                 .get(..px * 2)

@@ -16,7 +16,7 @@ use hp_core::metadata::Metadata;
 use hp_core::open::{EXTENSIONS, open_image};
 use hp_core::pdf::TextWord;
 use hp_core::pipeline::{
-    Enhancer, Naming, PhotoOutput, PhotoRegion, Stamp, extract_photos_with, save_all,
+    Enhancer, Naming, PhotoOutput, PhotoRegion, Stamp, extract_photos_with, reserve_path, save_all,
 };
 use hp_core::restore::DustLevel;
 use hp_core::{
@@ -27,13 +27,13 @@ use hp_scan::{Capabilities, ColorMode, DeviceInfo, ScanResult, ScanSettings, is_
 use image::DynamicImage;
 use settings::{Mode, PhotoColor, Settings};
 use slint::{
-    ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel,
+    ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tile::Area;
 use worker::{Command, Event, Purpose, Worker};
@@ -91,8 +91,13 @@ struct View {
 /// Share of the visible area added around a tile, so that small pans stay sharp.
 const TILE_MARGIN: f64 = 0.15;
 
-/// A cleaned-up page waiting for the PDF: image, OCR words, dpi.
-type PdfPage = (DynamicImage, Vec<TextWord>, f64);
+/// A cleaned-up page waiting for the PDF.
+struct PdfPage {
+    /// The same as in its [`ResultEntry`].
+    id: u64,
+    /// Image, OCR words, dpi.
+    content: (DynamicImage, Vec<TextWord>, f64),
+}
 
 struct ResultEntry {
     path: PathBuf,
@@ -100,6 +105,106 @@ struct ResultEntry {
     dpi: f64,
     /// OCR text was saved beside it, as `.txt`.
     has_text: bool,
+    /// Set while it is a page not saved in a PDF yet; `path` is empty then.
+    page: Option<u64>,
+}
+
+fn result_item(r: &ResultEntry) -> ResultItem {
+    ResultItem {
+        image: Image::from_rgb8(r.thumb.clone()),
+        label: r
+            .path
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_else(|| "unsaved page".into())
+            .into(),
+        path: r.path.to_string_lossy().to_string().into(),
+        can_rotate: r.page.is_some() || rotatable_format(&r.path).is_some(),
+    }
+}
+
+/// The format of a saved picture that can be rotated: the app can read it back, and it is not a
+/// PDF, which may hold several pages.
+fn rotatable_format(path: &Path) -> Option<ImageFormat> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .and_then(ImageFormat::from_extension)
+        .filter(|f| !matches!(f, ImageFormat::Pdf | ImageFormat::JpegXl))
+}
+
+/// Turn a page a quarter clockwise, with the text recognised on it.
+fn rotate_page(img: &mut DynamicImage, words: &mut [TextWord]) {
+    let h = img.height() as f32;
+    *img = img.rotate90();
+    for w in words {
+        (w.x, w.y, w.w, w.h) = (h - w.y - w.h, w.x, w.h, w.w);
+    }
+}
+
+/// Neural models, loaded when first needed and kept. Loading takes seconds: not on the UI
+/// thread.
+#[derive(Default)]
+struct Models {
+    ocr: Mutex<Option<Arc<hp_ocr::Ocr>>>,
+    ml: Mutex<Option<Arc<hp_ml::MlEnhancer>>>,
+}
+
+impl Models {
+    /// The AI models for filling damage and colourising, those of them that are asked for.
+    fn ml(&self, fill: bool, colorize: bool) -> Option<Arc<hp_ml::MlEnhancer>> {
+        if !fill && !colorize {
+            return None;
+        }
+        let mut ml = self.ml.lock().unwrap_or_else(|e| e.into_inner());
+        let have = ml
+            .as_ref()
+            .map(|m| (m.inpainter.is_some(), m.colorizer.is_some()));
+        if have.is_none_or(|(f, c)| (fill && !f) || (colorize && !c)) {
+            *ml = Some(Arc::new(hp_ml::MlEnhancer::load(fill, colorize)));
+        }
+        ml.clone()
+    }
+
+    fn ocr(&self) -> Option<Arc<hp_ocr::Ocr>> {
+        let mut ocr = self.ocr.lock().unwrap_or_else(|e| e.into_inner());
+        if ocr.is_none() {
+            match hp_ocr::Ocr::load_default() {
+                Ok(o) => *ocr = Some(Arc::new(o)),
+                Err(e) => log::warn!("OCR unavailable: {e}"),
+            }
+        }
+        ocr.clone()
+    }
+
+    /// Load the AI models again when they are next needed (new ones were downloaded).
+    fn forget_ml(&self) {
+        *self.ml.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Runs jobs in the background one after the other, in the order they came.
+struct Queue(std::sync::mpsc::Sender<Job>);
+
+impl Queue {
+    fn new(name: &str) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                for job in rx {
+                    // A picture that makes one job panic must not stop the ones after it.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+            })
+            .expect("spawn background thread");
+        Self(tx)
+    }
+
+    fn run(&self, job: impl FnOnce() + Send + 'static) {
+        let _ = self.0.send(Box::new(job));
+    }
 }
 
 struct App {
@@ -117,11 +222,21 @@ struct App {
     editor: Editor,
     results: Vec<ResultEntry>,
     pages: Vec<PdfPage>,
-    ocr: Option<Arc<hp_ocr::Ocr>>,
-    ml: Option<Arc<hp_ml::MlEnhancer>>,
+    models: Arc<Models>,
     busy: bool,
-    /// Boxes captured when a final photo scan was started.
+    /// Boxes and mode captured when a final scan was started.
     scan_boxes: Vec<CropBox>,
+    scan_mode: Mode,
+    /// Photos are being looked for on the preview.
+    detecting: bool,
+    /// Pages are cleaned up one by one, so that they keep the order of the feeder.
+    page_queue: Queue,
+    /// Pages in it, and whether to save the PDF once they are done.
+    pages_in_work: usize,
+    save_when_done: bool,
+    next_page: u64,
+    /// Changes to saved files (rotating, deleting), in the order they were asked for.
+    file_queue: Queue,
 }
 
 thread_local! {
@@ -246,8 +361,12 @@ fn start_update_check(ui: &MainWindow) -> Option<slint::Timer> {
 }
 
 fn open_path(p: &Path) {
-    if let Err(e) = std::process::Command::new("xdg-open").arg(p).spawn() {
-        log::warn!("xdg-open failed: {e}");
+    match std::process::Command::new("xdg-open").arg(p).spawn() {
+        // Wait for it somewhere, or it stays around as a zombie process.
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => log::warn!("xdg-open failed: {e}"),
     }
 }
 
@@ -278,6 +397,8 @@ impl App {
         self.busy = busy;
         let ui = self.ui();
         ui.set_busy(busy);
+        // Only a scan can be cancelled; whoever starts one says so.
+        ui.set_scanning(false);
         if !busy {
             ui.set_progress(0.0);
         }
@@ -422,7 +543,7 @@ impl App {
             .copied()
             .unwrap_or_default();
         s.ocr = ui.get_ocr();
-        s.output_dir = PathBuf::from(ui.get_output_dir().as_str());
+        s.output_dir = settings::folder(&ui.get_output_dir());
         s.photo_format = ImageFormat::ALL
             .get(ui.get_photo_format_index() as usize)
             .copied()
@@ -693,19 +814,23 @@ impl App {
     }
 
     fn detect_on_preview(&mut self) {
-        let Some(pv) = &self.preview else { return };
-        let (image, geo, params) = (pv.image.clone(), pv.geo, self.detect_params());
-        if pv.file.is_none() {
-            self.on_detected(detect_photos(&image, geo, &params));
+        if self.busy && !self.ui().get_scanning() {
             return;
         }
-        // Preview scans are small; an opened file can take a while.
+        let Some(pv) = &self.preview else { return };
+        let (image, geo, params) = (pv.image.clone(), pv.geo, self.detect_params());
         self.set_busy(true);
         self.set_status("Finding photos…");
+        self.detecting = true;
         std::thread::spawn(move || {
-            let rep = detect_photos(&image, geo, &params);
+            let rep = std::panic::catch_unwind(|| detect_photos(&image, geo, &params));
             post(move |app| {
+                app.detecting = false;
                 app.set_busy(false);
+                let Ok(rep) = rep else {
+                    app.set_status("Finding photos failed — drag on the preview to mark them");
+                    return;
+                };
                 app.on_detected(rep);
             });
         });
@@ -836,6 +961,7 @@ impl App {
                 .cloned();
         }
         self.set_busy(true);
+        self.ui().set_scanning(true);
         self.set_status("Scanning preview…");
         // The scan's frames appear on the canvas as they come in.
         let ui = self.ui();
@@ -902,7 +1028,9 @@ impl App {
                 (s, feeder)
             }
         };
+        self.scan_mode = self.mode();
         self.set_busy(true);
+        self.ui().set_scanning(true);
         self.set_status(format!("Scanning at {:.0} dpi…", settings.resolution));
         self.worker.send(Command::Scan {
             settings,
@@ -947,7 +1075,7 @@ impl App {
                     self.set_status("Preview ready — drag to choose an area, or press Scan");
                 }
             }
-            Purpose::Final => match self.mode() {
+            Purpose::Final => match self.scan_mode {
                 Mode::Photos => self.process_photos(r),
                 Mode::Documents => {
                     let dpi = r.dpi;
@@ -1071,7 +1199,8 @@ impl App {
             dust: self.settings.dust,
             colorize: self.settings.colorize,
         };
-        let ml = self.ensure_ml();
+        let models = self.models.clone();
+        let fill = self.settings.ai_fill && self.settings.dust != DustLevel::Off;
         let dir = self.settings.output_dir.clone();
         let naming = Naming {
             pattern: self.settings.name_pattern.clone(),
@@ -1083,12 +1212,13 @@ impl App {
             dpi,
             metadata,
         };
-        self.busy = true;
+        self.set_busy(true);
         std::thread::spawn(move || {
             let regions = find_regions(&img);
             let photos = if regions.is_empty() {
                 vec![DynamicImage::clone(&img)]
             } else {
+                let ml = models.ml(fill, out.colorize);
                 let enh = ml.as_deref().map(|m| m as &dyn Enhancer);
                 extract_photos_with(&img, geo, &regions, &out, enh)
             };
@@ -1107,6 +1237,7 @@ impl App {
                                 thumb,
                                 dpi,
                                 has_text: false,
+                                page: None,
                             })
                             .collect();
                         app.results.splice(0..0, batch);
@@ -1121,33 +1252,6 @@ impl App {
                 }
             });
         });
-    }
-
-    /// The AI models the current settings ask for, loaded once and kept.
-    fn ensure_ml(&mut self) -> Option<Arc<hp_ml::MlEnhancer>> {
-        let fill = self.settings.ai_fill && self.settings.dust != DustLevel::Off;
-        let col = self.settings.colorize;
-        if !fill && !col {
-            return None;
-        }
-        let have = self
-            .ml
-            .as_ref()
-            .map(|m| (m.inpainter.is_some(), m.colorizer.is_some()));
-        if have.is_none_or(|(f, c)| (fill && !f) || (col && !c)) {
-            self.ml = Some(Arc::new(hp_ml::MlEnhancer::load(fill, col)));
-        }
-        self.ml.clone()
-    }
-
-    fn ensure_ocr(&mut self) -> Option<Arc<hp_ocr::Ocr>> {
-        if self.ocr.is_none() {
-            match hp_ocr::Ocr::load_default() {
-                Ok(o) => self.ocr = Some(Arc::new(o)),
-                Err(e) => log::warn!("OCR unavailable: {e}"),
-            }
-        }
-        self.ocr.clone()
     }
 
     /// Clean up a page on a background thread and save it (or queue it for the PDF). `load`
@@ -1166,11 +1270,7 @@ impl App {
             whiten: self.settings.whiten,
             mode: self.settings.doc_mode,
         };
-        let ocr = if self.settings.ocr {
-            self.ensure_ocr()
-        } else {
-            None
-        };
+        let (models, want_text) = (self.models.clone(), self.settings.ocr);
         let fmt = self.settings.doc_format;
         let dir = self.settings.output_dir.clone();
         let naming = Naming {
@@ -1184,17 +1284,22 @@ impl App {
             metadata,
         };
         self.set_status("Cleaning up page…");
-        std::thread::spawn(move || {
+        let id = self.next_page;
+        self.next_page += 1;
+        self.pages_in_work += 1;
+        self.page_queue.run(move || {
+            // Counts the page as done even if something in here panics.
+            let _done = PageDone { idle_after };
             let page = hp_core::document::process(&load(), dpi, &params);
+            let ocr = want_text.then(|| models.ocr()).flatten();
             let words = ocr.as_ref().and_then(|o| o.recognize(&page).ok());
             let t = thumb(&page);
             if fmt == ImageFormat::Pdf {
                 post(move |app| {
-                    if idle_after {
-                        app.set_busy(false);
-                    }
-                    app.pages
-                        .push((page, words.map(|w| w.words).unwrap_or_default(), dpi));
+                    app.pages.push(PdfPage {
+                        id,
+                        content: (page, words.map(|w| w.words).unwrap_or_default(), dpi),
+                    });
                     app.ui().set_pending_pages(app.pages.len() as i32);
                     app.results.insert(
                         0,
@@ -1203,6 +1308,7 @@ impl App {
                             thumb: t,
                             dpi,
                             has_text: false,
+                            page: Some(id),
                         },
                     );
                     app.push_results();
@@ -1220,34 +1326,46 @@ impl App {
                 {
                     has_text = std::fs::write(p.with_extension("txt"), &w.text).is_ok();
                 }
-                post(move |app| {
-                    if idle_after {
-                        app.set_busy(false);
-                    }
-                    match saved {
-                        Ok(paths) => {
-                            for p in paths {
-                                app.set_status(format!("Saved {}", p.display()));
-                                app.results.insert(
-                                    0,
-                                    ResultEntry {
-                                        path: p,
-                                        thumb: t.clone(),
-                                        dpi,
-                                        has_text,
-                                    },
-                                );
-                            }
-                            app.push_results();
+                post(move |app| match saved {
+                    Ok(paths) => {
+                        for p in paths {
+                            app.set_status(format!("Saved {}", p.display()));
+                            app.results.insert(
+                                0,
+                                ResultEntry {
+                                    path: p,
+                                    thumb: t.clone(),
+                                    dpi,
+                                    has_text,
+                                    page: None,
+                                },
+                            );
                         }
-                        Err(e) => app.set_status(format!("Saving failed: {e}")),
+                        app.push_results();
                     }
+                    Err(e) => app.set_status(format!("Saving failed: {e}")),
                 });
             }
         });
     }
 
+    /// A page is through the queue (saved, added to the pages or failed).
+    fn on_page_done(&mut self, idle_after: bool) {
+        self.pages_in_work = self.pages_in_work.saturating_sub(1);
+        if idle_after {
+            self.set_busy(false);
+        }
+        if self.pages_in_work == 0 && std::mem::take(&mut self.save_when_done) {
+            self.save_document();
+        }
+    }
+
     fn save_document(&mut self) {
+        if self.pages_in_work > 0 {
+            self.save_when_done = true;
+            self.set_status("The PDF is saved once the last pages are cleaned up…");
+            return;
+        }
         if self.pages.is_empty() {
             return;
         }
@@ -1262,8 +1380,9 @@ impl App {
         self.set_busy(true);
         self.set_status("Writing PDF…");
         std::thread::spawn(move || {
+            let (ids, pages): (Vec<u64>, Vec<_>) =
+                pages.into_iter().map(|p| (p.id, p.content)).unzip();
             let dpi = pages.first().map(|p| p.2).unwrap_or(300.0);
-            let (path, _) = hp_core::pipeline::next_free_path(&dir, &naming, &stamp(), "pdf", 1);
             let res = hp_core::export::pdf_document(
                 &pages,
                 &ExportOptions {
@@ -1274,66 +1393,79 @@ impl App {
                 },
                 "Scanned document",
             )
-            .and_then(|b| hp_core::export::write_atomic(&path, &b));
+            .and_then(|b| {
+                let (path, _) = reserve_path(&dir, &naming, &stamp(), "pdf", 1)?;
+                hp_core::export::write_atomic(&path, &b).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&path);
+                })?;
+                Ok(path)
+            });
             post(move |app| {
                 app.set_busy(false);
                 match res {
-                    Ok(()) => {
+                    Ok(path) => {
                         // Point the page thumbnails at the PDF.
-                        for r in app
-                            .results
-                            .iter_mut()
-                            .filter(|r| r.path.as_os_str().is_empty())
-                        {
-                            r.path = path.clone();
+                        for r in &mut app.results {
+                            if r.page.is_some_and(|p| ids.contains(&p)) {
+                                r.path = path.clone();
+                                r.page = None;
+                            }
                         }
                         app.push_results();
                         app.set_status(format!("Saved {}", path.display()));
                     }
-                    Err(e) => app.set_status(format!("Saving PDF failed: {e}")),
+                    Err(e) => {
+                        // Keep the pages (but those deleted meanwhile) for another try.
+                        let mut back: Vec<PdfPage> = ids
+                            .into_iter()
+                            .zip(pages)
+                            .map(|(id, content)| PdfPage { id, content })
+                            .filter(|p| app.results.iter().any(|r| r.page == Some(p.id)))
+                            .collect();
+                        back.append(&mut app.pages);
+                        app.pages = back;
+                        app.ui().set_pending_pages(app.pages.len() as i32);
+                        app.set_status(format!("Saving PDF failed: {e}"));
+                    }
                 }
             });
         });
     }
 
     fn push_results(&self) {
-        let items: Vec<ResultItem> = self
-            .results
-            .iter()
-            .map(|r| ResultItem {
-                image: Image::from_rgb8(r.thumb.clone()),
-                label: r
-                    .path
-                    .file_name()
-                    .map(|f| f.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "unsaved page".into())
-                    .into(),
-                path: r.path.to_string_lossy().to_string().into(),
-            })
-            .collect();
+        let items: Vec<ResultItem> = self.results.iter().map(result_item).collect();
         self.ui().set_results(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// Show a change to one result. A new list would take the button from under the pointer until
+    /// its next move, and lose the next click.
+    fn update_result(&self, i: usize) {
+        self.ui()
+            .get_results()
+            .set_row_data(i, result_item(&self.results[i]));
     }
 
     fn rotate_result(&mut self, i: usize) {
         let Some(r) = self.results.get(i) else { return };
-        let path = r.path.clone();
-        let Some(fmt) = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .and_then(ImageFormat::from_extension)
-        else {
-            return;
-        };
-        if fmt == ImageFormat::Pdf {
+        if let Some(id) = r.page {
+            if let Some(p) = self.pages.iter_mut().find(|p| p.id == id) {
+                rotate_page(&mut p.content.0, &mut p.content.1);
+                self.results[i].thumb = thumb(&p.content.0);
+                self.update_result(i);
+            }
             return;
         }
+        let path = r.path.clone();
+        let Some(fmt) = rotatable_format(&path) else {
+            return;
+        };
         let mut opts = ExportOptions {
             format: fmt,
             jpeg_quality: self.settings.jpeg_quality,
             dpi: r.dpi,
             metadata: None,
         };
-        std::thread::spawn(move || {
+        self.file_queue.run(move || {
             let res = open_image(&path).map_err(|e| e.to_string()).and_then(|o| {
                 let rot = o.image.rotate90();
                 opts.metadata = o.metadata;
@@ -1342,27 +1474,31 @@ impl App {
             });
             post(move |app| match res {
                 Ok(t) => {
-                    if let Some(r) = app.results.iter_mut().find(|r| r.path == path) {
-                        r.thumb = t;
+                    if let Some(i) = app.results.iter().position(|r| r.path == path) {
+                        app.results[i].thumb = t;
+                        app.update_result(i);
                     }
-                    app.push_results();
                 }
                 Err(e) => app.set_status(format!("Rotate failed: {e}")),
             });
         });
     }
 
-    /// Take a result off the list. A saved image goes to the trash; a PDF stays where it is,
-    /// since it may hold other pages.
+    /// Take a result off the list. A page that is not saved yet will not be in the PDF; a saved
+    /// image goes to the trash; a PDF stays where it is, since it may hold other pages.
     fn delete_result(&mut self, i: usize) {
         let Some(r) = self.results.get(i) else { return };
         let (path, has_text) = (r.path.clone(), r.has_text);
         if path.as_os_str().is_empty() || path.extension().is_some_and(|e| e == "pdf") {
+            if let Some(id) = r.page {
+                self.pages.retain(|p| p.id != id);
+                self.ui().set_pending_pages(self.pages.len() as i32);
+            }
             self.results.remove(i);
             self.push_results();
             return;
         }
-        std::thread::spawn(move || {
+        self.file_queue.run(move || {
             let res = trash::trash(&path);
             if res.is_ok() && has_text {
                 let _ = trash::trash(&path.with_extension("txt"));
@@ -1388,6 +1524,18 @@ impl App {
                 }
             });
         });
+    }
+}
+
+/// Tells the app that a page has left the queue when dropped.
+struct PageDone {
+    idle_after: bool,
+}
+
+impl Drop for PageDone {
+    fn drop(&mut self) {
+        let idle_after = self.idle_after;
+        post(move |app| app.on_page_done(idle_after));
     }
 }
 
@@ -1466,7 +1614,8 @@ fn wire_window_frame(ui: &MainWindow) {
     });
 }
 
-fn wire(ui: &MainWindow) {
+/// The returned timer has to be kept while the app runs.
+fn wire(ui: &MainWindow) -> Option<slint::Timer> {
     wire_window_frame(ui);
     ui.on_refresh_devices(|| {
         with_app(|a| {
@@ -1580,6 +1729,9 @@ fn wire(ui: &MainWindow) {
     });
     ui.on_detect_again(|| {
         with_app(|a| {
+            if a.busy {
+                return;
+            }
             a.pull_settings();
             a.detect_on_preview();
         });
@@ -1629,7 +1781,7 @@ fn wire(ui: &MainWindow) {
         )
         .into(),
     );
-    let _update_timer = start_update_check(ui);
+    let update_timer = start_update_check(ui);
     ui.on_open_page(|| open_path(Path::new("https://github.com/singularity098/HyperScan")));
     ui.on_open_output(|| {
         with_app(|a| {
@@ -1643,7 +1795,7 @@ fn wire(ui: &MainWindow) {
     ui.on_clear_pages(|| {
         with_app(|a| {
             a.pages.clear();
-            a.results.retain(|r| !r.path.as_os_str().is_empty());
+            a.results.retain(|r| r.page.is_none());
             a.ui().set_pending_pages(0);
             a.push_results();
         });
@@ -1664,7 +1816,10 @@ fn wire(ui: &MainWindow) {
         with_app(|a| a.delete_result(i as usize));
     });
     ui.on_download_ai_models(|| {
-        with_app(|a| a.set_status("Downloading AI models…"));
+        with_app(|a| {
+            a.ui().set_downloading(true);
+            a.set_status("Downloading AI models…");
+        });
         std::thread::spawn(|| {
             let specs = [hp_ml::LAMA, hp_ml::DDCOLOR];
             let total: u64 = specs.iter().map(|s| s.download_size()).sum();
@@ -1691,22 +1846,28 @@ fn wire(ui: &MainWindow) {
                     break;
                 }
             }
-            post(move |a| match res {
-                Ok(()) => {
-                    a.ml = None;
-                    a.ui().set_ai_ready(ai_models_ready());
-                    a.set_status("AI models installed");
+            post(move |a| {
+                a.ui().set_downloading(false);
+                match res {
+                    Ok(()) => {
+                        a.models.forget_ml();
+                        a.ui().set_ai_ready(ai_models_ready());
+                        a.set_status("AI models installed");
+                    }
+                    Err(e) => a.set_status(format!("Download failed: {e}")),
                 }
-                Err(e) => a.set_status(format!("Download failed: {e}")),
             });
         });
     });
     ui.on_download_models(|| {
-        with_app(|a| a.set_status("Downloading OCR models…"));
+        with_app(|a| {
+            a.ui().set_downloading(true);
+            a.set_status("Downloading OCR models…");
+        });
         std::thread::spawn(|| {
             let mut last = 0u64;
             let res = hp_ocr::download_models(&mut |d, t| {
-                if d - last > 500_000 {
+                if d < last || d - last > 500_000 {
                     last = d;
                     post(move |a| {
                         a.set_status(format!(
@@ -1717,15 +1878,19 @@ fn wire(ui: &MainWindow) {
                     });
                 }
             });
-            post(move |a| match res {
-                Ok(_) => {
-                    a.ui().set_ocr_ready(true);
-                    a.set_status("OCR models installed");
+            post(move |a| {
+                a.ui().set_downloading(false);
+                match res {
+                    Ok(_) => {
+                        a.ui().set_ocr_ready(true);
+                        a.set_status("OCR models installed");
+                    }
+                    Err(e) => a.set_status(format!("Download failed: {e}")),
                 }
-                Err(e) => a.set_status(format!("Download failed: {e}")),
             });
         });
     });
+    update_timer
 }
 
 fn ai_models_ready() -> bool {
@@ -1785,8 +1950,13 @@ fn main() -> Result<(), slint::PlatformError> {
             Event::Progress { fraction, frame } => app.on_progress(fraction, frame),
             Event::Page { result, purpose } => app.on_page(result, purpose),
             Event::Finished { purpose, pages } => {
-                // Final photo scans stay busy until saving completes.
-                if purpose == Purpose::Preview || app.mode() == Mode::Documents {
+                // Looking for photos on the preview, and saving them after the final scan, go on
+                // after the scan is finished.
+                let done = match purpose {
+                    Purpose::Preview => !app.detecting,
+                    Purpose::Final => app.scan_mode == Mode::Documents,
+                };
+                if done {
                     app.set_busy(false);
                 }
                 if purpose == Purpose::Final && pages > 1 {
@@ -1818,10 +1988,16 @@ fn main() -> Result<(), slint::PlatformError> {
         editor: Editor::default(),
         results: Vec::new(),
         pages: Vec::new(),
-        ocr: None,
-        ml: None,
+        models: Arc::default(),
         busy: false,
         scan_boxes: Vec::new(),
+        scan_mode: Mode::Photos,
+        detecting: false,
+        page_queue: Queue::new("pages"),
+        pages_in_work: 0,
+        save_when_done: false,
+        next_page: 0,
+        file_queue: Queue::new("files"),
     };
     APP.with(|a| *a.borrow_mut() = Some(app));
     with_app(|a| {
@@ -1831,7 +2007,7 @@ fn main() -> Result<(), slint::PlatformError> {
         a.set_status("Looking for scanners…");
         a.worker.send(Command::ListDevices);
     });
-    wire(&ui);
+    let _updates = wire(&ui);
     let _accent = keep_accent(&ui);
     window::restore(&ui);
     let r = ui.run();
@@ -1841,4 +2017,26 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     APP.with(|a| *a.borrow_mut() = None);
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotating_a_page_takes_its_words_along() {
+        // A word at the top left of a 100 × 60 page ends up at the top right of a 60 × 100 one.
+        let mut img = DynamicImage::new_luma8(100, 60);
+        let mut words = [TextWord {
+            text: "word".into(),
+            x: 5.0,
+            y: 10.0,
+            w: 30.0,
+            h: 8.0,
+        }];
+        rotate_page(&mut img, &mut words);
+        assert_eq!((img.width(), img.height()), (60, 100));
+        let w = &words[0];
+        assert_eq!((w.x, w.y, w.w, w.h), (42.0, 5.0, 8.0, 30.0));
+    }
 }

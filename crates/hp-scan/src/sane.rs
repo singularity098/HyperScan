@@ -377,24 +377,44 @@ impl SaneDevice {
         }
     }
 
-    fn mode_string(&self, mode: ColorMode) -> Option<String> {
-        let o = self.find("mode")?;
-        let Constraint::Strings(list) = &o.0.constraint else {
-            return None;
-        };
-        let want: &[&str] = match mode {
-            ColorMode::Color => &["color", "colour", "24bit color", "rgb"],
-            ColorMode::Gray => &["gray", "grey", "grayscale", "8bit gray"],
-            ColorMode::Lineart => &["lineart", "binary", "black & white", "halftone"],
-        };
-        list.iter()
-            .find(|s| want.iter().any(|w| s.eq_ignore_ascii_case(w)))
-            .or_else(|| {
-                list.iter()
-                    .find(|s| want.iter().any(|w| s.to_ascii_lowercase().starts_with(w)))
-            })
-            .cloned()
+    fn mode_string(&self, mode: ColorMode, deep: bool) -> Option<String> {
+        match &self.find("mode")?.0.constraint {
+            Constraint::Strings(list) => find_mode(list, mode, deep),
+            _ => None,
+        }
     }
+
+    /// Bit depths the backend offers as an option of its own.
+    fn depth_list(&self) -> Vec<u8> {
+        match self.find("depth").map(|o| &o.0.constraint) {
+            Some(Constraint::List(v)) => v.iter().map(|d| *d as u8).collect(),
+            Some(Constraint::Range { min, max, .. }) => [8u8, 16]
+                .into_iter()
+                .filter(|&d| (*min..=*max).contains(&(d as f64)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The backend's name for a colour mode. `deep`: its 16 bits per channel variant, for backends
+/// without a depth option; Canon's `pixma` calls them "48 bits color" and "16 bits gray".
+fn find_mode(list: &[String], mode: ColorMode, deep: bool) -> Option<String> {
+    let want: &[&str] = match (mode, deep) {
+        (ColorMode::Color, false) => &["color", "colour", "24bit color", "rgb"],
+        (ColorMode::Gray, false) => &["gray", "grey", "grayscale", "8bit gray"],
+        (ColorMode::Lineart, false) => &["lineart", "binary", "black & white", "halftone"],
+        (ColorMode::Color, true) => &["48 bits color", "48-bit color", "48bit color"],
+        (ColorMode::Gray, true) => &["16 bits gray", "16-bit gray", "16bit gray"],
+        (ColorMode::Lineart, true) => return None,
+    };
+    list.iter()
+        .find(|s| want.iter().any(|w| s.eq_ignore_ascii_case(w)))
+        .or_else(|| {
+            list.iter()
+                .find(|s| want.iter().any(|w| s.to_ascii_lowercase().starts_with(w)))
+        })
+        .cloned()
 }
 
 impl Device for SaneDevice {
@@ -489,17 +509,16 @@ impl Device for SaneDevice {
             };
         }
         for m in [ColorMode::Color, ColorMode::Gray, ColorMode::Lineart] {
-            if self.mode_string(m).is_some() {
+            if self.mode_string(m, false).is_some() {
                 caps.modes.push(m);
             }
         }
-        if let Some((o, _, _)) = self.find("depth")
-            && let Constraint::List(v) = &o.constraint
-        {
-            caps.depths = v.iter().map(|d| *d as u8).collect();
-        }
+        caps.depths = self.depth_list();
         if caps.depths.is_empty() {
             caps.depths = vec![8];
+            if self.mode_string(ColorMode::Color, true).is_some() {
+                caps.depths.push(16);
+            }
         }
         if let Some((o, _, _)) = self.find("source")
             && let Constraint::Strings(v) = &o.constraint
@@ -529,7 +548,10 @@ impl Device for SaneDevice {
         if let Some(src) = &s.source {
             self.try_set("source", OptValue::Str(src.clone()));
         }
-        if let Some(m) = self.mode_string(s.mode) {
+        let deep = (s.depth == Some(16) && !self.depth_list().contains(&16))
+            .then(|| self.mode_string(s.mode, true))
+            .flatten();
+        if let Some(m) = deep.or_else(|| self.mode_string(s.mode, false)) {
             self.try_set("mode", OptValue::Str(m));
         }
         if let Some(d) = s.depth {
@@ -651,10 +673,17 @@ impl Device for SaneDevice {
             let row_bytes =
                 (p.pixels_per_line as usize * channels as usize * p.depth as usize).div_ceil(8);
             let lines = data.len() / bpl;
-            let mut packed = Vec::with_capacity(row_bytes * lines);
-            for l in 0..lines {
-                packed.extend_from_slice(&data[l * bpl..l * bpl + row_bytes.min(bpl)]);
-            }
+            // High-resolution scans take gigabytes, so without padding do without a copy.
+            let packed = if row_bytes >= bpl {
+                data.truncate(lines * bpl);
+                data
+            } else {
+                let mut packed = Vec::with_capacity(row_bytes * lines);
+                for row in data.chunks_exact(bpl) {
+                    packed.extend_from_slice(&row[..row_bytes]);
+                }
+                packed
+            };
             final_params = RawParameters {
                 lines: lines as c_int,
                 ..p
@@ -685,7 +714,7 @@ impl Device for SaneDevice {
                 p.lines as u32,
                 ch,
                 p.depth as u8,
-                &data,
+                data,
             )?
         } else if let [Some(r), Some(g), Some(b)] = &planes {
             let p = &final_params;
@@ -702,7 +731,7 @@ impl Device for SaneDevice {
                 p.lines as u32,
                 3,
                 p.depth as u8,
-                &inter,
+                inter,
             )?
         } else {
             return Err(ScanError::Sane("scanner returned no image data".into()));
@@ -712,5 +741,33 @@ impl Device for SaneDevice {
             dpi: actual_res,
             origin_mm,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_of_common_backends() {
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // pixma with a CanoScan LiDE.
+        let pixma = list(&["Color", "Gray", "48 bits color", "16 bits gray", "Lineart"]);
+        let get = |m, deep| find_mode(&pixma, m, deep);
+        assert_eq!(get(ColorMode::Color, false).as_deref(), Some("Color"));
+        assert_eq!(
+            get(ColorMode::Color, true).as_deref(),
+            Some("48 bits color")
+        );
+        assert_eq!(get(ColorMode::Gray, false).as_deref(), Some("Gray"));
+        assert_eq!(get(ColorMode::Gray, true).as_deref(), Some("16 bits gray"));
+        assert_eq!(get(ColorMode::Lineart, true), None);
+        // epson-like names, with a depth option instead.
+        let other = list(&["Binary", "Grayscale", "24bit Color [Fast]"]);
+        assert_eq!(
+            find_mode(&other, ColorMode::Color, false).as_deref(),
+            Some("24bit Color [Fast]")
+        );
+        assert_eq!(find_mode(&other, ColorMode::Color, true), None);
     }
 }

@@ -105,6 +105,12 @@ pub fn download_models(progress: &mut dyn FnMut(u64, u64)) -> Result<PathBuf> {
             progress(done, total);
         }
         drop(file);
+        if total > 0 && done != total {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(OcrError::Download(format!(
+                "{name} ended after {done} of {total} bytes"
+            )));
+        }
         std::fs::rename(&tmp, &dest)?;
     }
     Ok(dir)

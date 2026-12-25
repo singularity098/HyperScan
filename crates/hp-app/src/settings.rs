@@ -122,6 +122,20 @@ fn path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("hyperscan").join("settings.json"))
 }
 
+/// The output folder as typed: `~` is the home folder, and an empty field the default folder.
+pub fn folder(text: &str) -> PathBuf {
+    let text = text.trim();
+    if text.is_empty() {
+        return Settings::default().output_dir;
+    }
+    match (text.strip_prefix('~'), dirs::home_dir()) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            home.join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(text),
+    }
+}
+
 /// Default preview resolution.
 const PREVIEW_DPI: f64 = 150.0;
 /// Preview resolution saved by older versions as their default (not user-adjustable then).
@@ -141,11 +155,24 @@ impl Settings {
 
     pub fn save(&self) {
         let Some(p) = path() else { return };
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
+        if let Ok(s) = serde_json::to_string_pretty(self)
+            && let Err(e) = hp_core::export::write_atomic(&p, s.as_bytes())
+        {
+            log::warn!("could not save the settings: {e}");
         }
-        if let Ok(s) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(p, s);
-        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_folder_as_typed() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(folder("~/Scans"), home.join("Scans"));
+        assert_eq!(folder("~"), home);
+        assert_eq!(folder(" /srv/scans "), PathBuf::from("/srv/scans"));
+        assert_eq!(folder(""), Settings::default().output_dir);
     }
 }

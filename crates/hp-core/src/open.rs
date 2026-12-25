@@ -32,11 +32,16 @@ impl OpenedImage {
     /// they were A4-sized.
     pub fn geometry(&self) -> ScanGeometry {
         let side = self.image.width().max(self.image.height()) as f64;
-        let dpi = self
-            .dpi
-            .filter(|d| side / d * 25.4 <= MAX_SIDE_MM)
-            .unwrap_or(side / ASSUMED_SIDE_MM * 25.4);
-        ScanGeometry::new(dpi)
+        ScanGeometry::new(
+            self.believable_dpi()
+                .unwrap_or(side / ASSUMED_SIDE_MM * 25.4),
+        )
+    }
+
+    /// The resolution stored in the file, unless it makes the picture larger than any scan.
+    pub fn believable_dpi(&self) -> Option<f64> {
+        let side = self.image.width().max(self.image.height()) as f64;
+        self.dpi.filter(|d| side / d * 25.4 <= MAX_SIDE_MM)
     }
 }
 

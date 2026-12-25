@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn raw_conversion() {
-        let img = raw_to_image(9, 1, 1, 1, &[0b1000_0000, 0b1000_0000])
+        let img = raw_to_image(9, 1, 1, 1, vec![0b1000_0000, 0b1000_0000])
             .unwrap()
             .to_luma8();
         assert_eq!(img.get_pixel(0, 0)[0], 0);

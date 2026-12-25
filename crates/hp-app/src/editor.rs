@@ -1,11 +1,15 @@
 //! Interactive crop-box editing (move / resize / rotate / draw), independent of the UI
 //! toolkit so it can be unit tested. All coordinates are bed millimetres.
 
+use hp_core::eval::corner_error;
 use hp_core::geom::{clip_convex, polygon_area};
 use hp_core::{Point, RotatedRect};
 
 /// Default for [`Editor::min_size`]: smaller than any print.
 pub const MIN_SIZE_MM: f64 = 5.0;
+/// How far the final scan may move the corners of a box the user left as it was (mm). Edges are
+/// within a millimetre on a 150 dpi preview.
+const MAX_CORRECTION_MM: f64 = 3.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CropBox {
@@ -328,7 +332,9 @@ pub fn refine_boxes(boxes: &[CropBox], detections: &[RotatedRect]) -> Vec<CropBo
                 inter > 0.85 * d.area() && d.area() > 0.1 * b.rect.area()
             })
             .collect();
-        if inside.len() >= 2 {
+        // Together they have to account for the box, or something was missed.
+        let covered: f64 = inside.iter().map(|d| d.area()).sum();
+        if inside.len() >= 2 && covered > 0.7 * b.rect.area() {
             out.extend(inside.into_iter().map(|d| CropBox {
                 rect: *d,
                 ..b.clone()
@@ -340,10 +346,13 @@ pub fn refine_boxes(boxes: &[CropBox], detections: &[RotatedRect]) -> Vec<CropBo
             .map(|d| (d, d.iou(&b.rect)))
             .max_by(|a, b| a.1.total_cmp(&b.1));
         out.push(match best {
-            Some((d, iou)) if iou > 0.8 => CropBox {
-                rect: *d,
-                ..b.clone()
-            },
+            // Only a correction: what was shown on the preview was all right with the user.
+            Some((d, iou)) if iou > 0.8 && corner_error(d, &b.rect) < MAX_CORRECTION_MM => {
+                CropBox {
+                    rect: *d,
+                    ..b.clone()
+                }
+            }
             _ => b.clone(),
         });
     }
@@ -454,6 +463,12 @@ mod tests {
         let mut e = ed();
         let better = RotatedRect::new(50.5, 50.0, 40.0, 20.0, 0.3);
         assert_eq!(refine_boxes(&e.boxes, &[better])[0].rect, better);
+        // Too different from what the user saw.
+        let other = RotatedRect {
+            w: better.w + 8.0,
+            ..better
+        };
+        assert_ne!(refine_boxes(&e.boxes, &[other])[0].rect, other);
         e.boxes[0].edited = true;
         assert_ne!(refine_boxes(&e.boxes, &[better])[0].rect, better);
     }

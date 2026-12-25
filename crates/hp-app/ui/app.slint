@@ -24,6 +24,7 @@ export struct ResultItem {
     image: image,
     label: string,
     path: string,
+    can-rotate: bool,
 }
 
 // Highlight: a red → orange → amber "sunset" gradient (echoing the icon's red laser) for filled
@@ -482,6 +483,10 @@ export component MainWindow inherits Window {
     in-out property <bool> magnifier: true;
     in-out property <float> loupe-zoom: 4;
     in property <bool> busy;
+    // Busy with a scan, which can be cancelled.
+    in-out property <bool> scanning;
+    // Downloading models.
+    in property <bool> downloading;
     in property <float> progress;
     in property <string> status: "Ready";
     in property <string> hint;
@@ -743,7 +748,8 @@ export component MainWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 Button {
-                                    text: "Download";
+                                    text: root.downloading ? "Downloading…" : "Download";
+                                    enabled: !root.downloading;
                                     clicked => { root.download-ai-models(); }
                                 }
                             }
@@ -777,7 +783,8 @@ export component MainWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 Button {
-                                    text: "Download";
+                                    text: root.downloading ? "Downloading…" : "Download";
+                                    enabled: !root.downloading;
                                     clicked => { root.download-models(); }
                                 }
                             }
@@ -863,7 +870,8 @@ export component MainWindow inherits Window {
                     padding-right: 18px;
                     BigButton {
                         horizontal-stretch: 1;
-                        text: "Cancel";
+                        text: root.scanning ? "Cancel" : "Working…";
+                        enabled: root.scanning;
                         clicked => { root.cancel(); }
                     }
                 }
@@ -1314,7 +1322,7 @@ export component MainWindow inherits Window {
 
             // Status + results
             Rectangle {
-                height: root.results.length > 0 ? 190px : 40px;
+                height: root.results.length > 0 ? 200px : 40px;
                 background: Theme.panel;
                 Rectangle { y: 0; height: 1px; background: Theme.line; }
                 VerticalLayout {
@@ -1324,10 +1332,12 @@ export component MainWindow inherits Window {
                     spacing: 8px;
                     HorizontalLayout {
                         spacing: 10px;
-                        height: 22px;
+                        // The buttons' height; they only show together with results.
+                        height: root.results.length > 0 ? 32px : 22px;
                         if root.busy : Spinner {
                             width: 18px;
                             height: 18px;
+                            y: (parent.height - self.height) / 2;
                             indeterminate: true;
                         }
                         Text {
@@ -1390,7 +1400,7 @@ export component MainWindow inherits Window {
                                                 horizontal-stretch: 1;
                                                 vertical-alignment: center;
                                             }
-                                            if rta.has-hover : ToolButton {
+                                            if rta.has-hover && r.can-rotate : ToolButton {
                                                 text: "⟳";
                                                 height: 20px;
                                                 min-width: 20px;

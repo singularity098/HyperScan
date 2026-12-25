@@ -149,9 +149,16 @@ fn render_name(n: &Naming, stamp: &Stamp, counter: u32) -> String {
         .replace("{time}", &stamp.time)
         .replace("{name}", &n.label)
         .replace("{n}", &format!("{counter:04}"));
-    s.chars()
+    let s: String = s
+        .chars()
         .map(|c| if c == '/' || c == '\0' { '_' } else { c })
-        .collect()
+        .collect();
+    // An empty pattern would make a hidden file called ".jpg".
+    if s.trim().is_empty() {
+        "scan".into()
+    } else {
+        s
+    }
 }
 
 /// Find the next path that doesn't exist yet, starting the counter at `start`.
@@ -179,7 +186,31 @@ pub fn next_free_path(
     }
 }
 
-/// Save images with sequential names. Returns the written paths.
+/// Like [`next_free_path`], but also creates the (empty) file, so that nobody else working in
+/// the same folder can get the same name.
+pub fn reserve_path(
+    dir: &Path,
+    n: &Naming,
+    stamp: &Stamp,
+    ext: &str,
+    start: u32,
+) -> Result<(PathBuf, u32), ExportError> {
+    let mut start = start;
+    loop {
+        let (p, c) = next_free_path(dir, n, stamp, ext, start);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        match std::fs::File::create_new(&p) {
+            Ok(_) => return Ok((p, c)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => start = c + 1,
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Save images with sequential names. Returns the written paths. If one cannot be written, no
+/// empty files stay behind, but those that were saved do.
 pub fn save_all(
     images: &[DynamicImage],
     dir: &Path,
@@ -189,16 +220,35 @@ pub fn save_all(
 ) -> Result<Vec<PathBuf>, ExportError> {
     let mut out = Vec::new();
     let mut counter = 1;
+    let mut error = None;
     for img in images {
-        let (path, c) = next_free_path(dir, naming, stamp, opts.format.extension(), counter);
-        counter = c + 1;
-        // Reserve the name immediately so parallel encoders cannot collide.
-        export::write_atomic(&path, &[])?;
-        out.push((path, img));
+        // Reserving the names first keeps them in order, and the parallel encoders apart.
+        match reserve_path(dir, naming, stamp, opts.format.extension(), counter) {
+            Ok((path, c)) => {
+                counter = c + 1;
+                out.push((path, img));
+            }
+            Err(e) => {
+                error = Some(e);
+                break;
+            }
+        }
     }
-    out.par_iter()
-        .map(|(p, img)| export::save(img, p, opts))
-        .collect::<Result<Vec<_>, _>>()?;
+    let results: Vec<Result<(), ExportError>> = match &error {
+        None => out
+            .par_iter()
+            .map(|(p, img)| export::save(img, p, opts))
+            .collect(),
+        Some(_) => Vec::new(),
+    };
+    for (i, (path, _)) in out.iter().enumerate() {
+        if !matches!(results.get(i), Some(Ok(()))) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    if let Some(e) = error.or(results.into_iter().find_map(Result::err)) {
+        return Err(e);
+    }
     Ok(out.into_iter().map(|(p, _)| p).collect())
 }
 
@@ -247,6 +297,43 @@ pub mod presets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_are_unique_and_failures_leave_nothing() {
+        let dir = std::env::temp_dir().join(format!("hp-names-{}", std::process::id()));
+        let naming = Naming {
+            pattern: "{name}".into(),
+            label: "scan".into(),
+        };
+        let stamp = Stamp {
+            date: "2026-01-01".into(),
+            time: "120000".into(),
+        };
+        let unnamed = Naming {
+            pattern: " ".into(),
+            ..naming.clone()
+        };
+        assert_eq!(render_name(&unnamed, &stamp, 1), "scan");
+        let mut names: Vec<PathBuf> = (0..16)
+            .into_par_iter()
+            .map(|_| reserve_path(&dir, &naming, &stamp, "png", 1).unwrap().0)
+            .collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 16);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // An image without pixels cannot be encoded as JPEG.
+        let images = [DynamicImage::new_rgb8(8, 8), DynamicImage::new_rgb8(0, 0)];
+        let opts = ExportOptions {
+            format: ImageFormat::Jpeg,
+            ..presets::photos().1
+        };
+        assert!(save_all(&images, &dir, &naming, &stamp, &opts).is_err());
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Opened images can be any size and shape, and crops of them just a few pixels.
     #[test]

@@ -196,6 +196,7 @@ enum Cmd {
         inputs: Vec<PathBuf>,
         #[arg(short, long)]
         pdf: Option<PathBuf>,
+        /// Resolution if the file does not record it.
         #[arg(long, default_value_t = 300.0)]
         dpi: f64,
     },
@@ -368,8 +369,9 @@ where
             for input in inputs {
                 let opened =
                     open_image(&input).with_context(|| format!("reading {}", input.display()))?;
+                // Some programs write a meaningless 72 or 96 dpi into scans.
+                let dpi = opened.believable_dpi().unwrap_or(dpi);
                 let (img, metadata) = (opened.image, restore.metadata(opened.metadata));
-                let dpi = opened.dpi.unwrap_or(dpi);
                 let geo = ScanGeometry::new(dpi);
                 let t = std::time::Instant::now();
                 let rep = detect_photos(&img, geo, &params);
@@ -379,6 +381,9 @@ where
                     rep.photos.len(),
                     t.elapsed().as_secs_f64() * 1e3
                 );
+                if rep.photos.is_empty() {
+                    eprintln!("{}: no photos found", input.display());
+                }
                 if overlay {
                     let mut o = img.to_rgb8();
                     let rects: Vec<_> = rep.photos.iter().map(|d| geo.mm_to_px(&d.rect)).collect();
@@ -582,7 +587,10 @@ where
                 .context("OCR models missing — run `hyperscan fetch-models`")?;
             let mut pages = Vec::new();
             for input in &inputs {
-                let img = image::open(input)?;
+                let opened =
+                    open_image(input).with_context(|| format!("reading {}", input.display()))?;
+                let dpi = opened.believable_dpi().unwrap_or(dpi);
+                let img = opened.image;
                 let t = std::time::Instant::now();
                 let page = ocr.recognize(&img)?;
                 log::info!(
@@ -605,7 +613,7 @@ where
                     },
                     "OCR",
                 )?;
-                std::fs::write(&pdf, bytes)?;
+                hp_core::export::write_atomic(&pdf, &bytes)?;
                 log::info!("wrote {}", pdf.display());
             }
         }
